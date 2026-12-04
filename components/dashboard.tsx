@@ -93,6 +93,7 @@ function getInitials(name: string) {
 export function Dashboard({ profile }: { profile: Profile }) {
   const [metrics, setMetrics] = useState<DashboardSummary | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
 
   // Security Question update state
   const [secQuestion, setSecQuestion] = useState<string>(SECURITY_QUESTIONS[0]);
@@ -210,7 +211,6 @@ export function Dashboard({ profile }: { profile: Profile }) {
   }
 
   const navItems: NavItem[] = [
-    { href: '#overview', label: 'Overview', icon: 'award' },
     ...(profile.role === 'student'
       ? [{ href: '#verification', label: 'Result OCR', icon: 'scan' as IconName }]
       : []),
@@ -466,6 +466,33 @@ export function Dashboard({ profile }: { profile: Profile }) {
                     <strong>{formatEntryMode(profile.entry_mode)}</strong>
                   </div>
                 ) : null}
+                <div className="info-tile" style={{ gridColumn: 'span 2' }}>
+                  <span>Directory User ID</span>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <strong className="mono" style={{ fontSize: 11.5 }}>
+                      {profile.id}
+                    </strong>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(profile.id);
+                        setCopiedId(true);
+                        setTimeout(() => setCopiedId(false), 2000);
+                      }}
+                    >
+                      <Icon name={copiedId ? 'check' : 'copy'} size={14} />
+                      <span>{copiedId ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </section>
 

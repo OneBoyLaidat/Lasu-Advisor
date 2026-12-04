@@ -4,6 +4,62 @@ begin;
 
 create extension if not exists pgcrypto with schema extensions;
 
+-- 0. Ensure schema & table privileges are explicitly granted for PostgREST / SSR
+grant usage on schema public to anon, authenticated, service_role;
+grant select on public.faculties, public.departments, public.academic_terms, public.courses, public.curriculum_courses
+  to anon, authenticated, service_role;
+grant select on public.profiles, public.student_profiles, public.adviser_assignments, public.result_submissions, public.result_courses, public.messages, public.audit_events
+  to authenticated;
+grant select, update on public.password_reset_requests to authenticated;
+grant all on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to authenticated, service_role;
+
+-- 0. Fix infinite RLS recursion on public.profiles ("profile scoped read")
+create or replace function public.current_faculty_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select faculty_id from public.profiles where id = (select auth.uid())
+$$;
+
+create or replace function public.current_department_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select department_id from public.profiles where id = (select auth.uid())
+$$;
+
+revoke all on function public.current_faculty_id(), public.current_department_id() from public, anon;
+grant execute on function public.current_faculty_id(), public.current_department_id() to authenticated;
+
+drop policy if exists "profile scoped read" on public.profiles;
+create policy "profile scoped read"
+  on public.profiles
+  for select to authenticated
+  using (
+    id = (select auth.uid())
+    or public.is_admin()
+    or (role = 'student' and public.can_view_student(id))
+    or (public.current_role() = 'hod' and public.is_same_department(id))
+    or (public.current_role() = 'dean' and faculty_id = public.current_faculty_id())
+  );
+
+drop policy if exists "assignment scope read" on public.adviser_assignments;
+create policy "assignment scope read"
+  on public.adviser_assignments
+  for select to authenticated
+  using (
+    lecturer_id = (select auth.uid())
+    or (public.current_role() = 'hod' and department_id = public.current_department_id())
+    or public.is_admin()
+  );
+
 -- 1. Direct Entry (DE) vs UTME entry mode tracking on student_profiles
 alter table public.student_profiles
   add column if not exists entry_mode text not null default 'utme'
@@ -315,6 +371,39 @@ as $$
   );
 $$;
 
+create or replace function public.set_user_security_question(
+  target_user_id uuid,
+  question text,
+  answer text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  q text := btrim(coalesce(question, ''));
+  a text := lower(btrim(coalesce(answer, '')));
+begin
+  if target_user_id is null then
+    raise exception 'User ID is required';
+  end if;
+  if length(q) < 5 or length(q) > 240 then
+    raise exception 'Security question must be between 5 and 240 characters';
+  end if;
+  if length(a) < 2 then
+    raise exception 'Security answer must be at least 2 characters';
+  end if;
+
+  insert into public.account_recovery(user_id, security_question, security_answer_hash, updated_at)
+  values (target_user_id, q, extensions.crypt(a, extensions.gen_salt('bf')), now())
+  on conflict (user_id) do update
+    set security_question = excluded.security_question,
+        security_answer_hash = excluded.security_answer_hash,
+        updated_at = now();
+end
+$$;
+
 revoke all on function public.check_matric_available(text) from public;
 grant execute on function public.check_matric_available(text) to anon, authenticated;
 
@@ -324,10 +413,25 @@ grant execute on function public.ensure_student_profile() to authenticated;
 revoke all on function public.set_security_question(text, text) from public, anon;
 grant execute on function public.set_security_question(text, text) to authenticated;
 
+revoke all on function public.set_user_security_question(uuid, text, text) from public, anon, authenticated;
+grant execute on function public.set_user_security_question(uuid, text, text) to service_role;
+
 revoke all on function public.lookup_recovery_account(text, text) from public, anon, authenticated;
 grant execute on function public.lookup_recovery_account(text, text) to service_role;
 
 revoke all on function public.verify_recovery_answer(uuid, text) from public, anon, authenticated;
 grant execute on function public.verify_recovery_answer(uuid, text) to service_role;
+
+-- 9. Enable Realtime replication for public.messages
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (
+       select 1 from pg_publication_tables
+       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'messages'
+     ) then
+    alter publication supabase_realtime add table public.messages;
+  end if;
+end $$;
 
 commit;

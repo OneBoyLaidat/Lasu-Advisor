@@ -3,9 +3,22 @@
 -- This migration intentionally supersedes the incremental prototype migrations.
 begin;
 
-drop table if exists public.student_result_courses, public.student_results, public.messages,
+drop table if exists public.super_admin_bootstrap_claims, public.student_result_courses, public.student_results, public.messages,
   public.adviser_assignments, public.department_hod_assignments, public.staff_profiles,
   public.students, public.profiles, public.academic_settings cascade;
+drop trigger if exists on_auth_user_created_lasu_profile on auth.users;
+drop trigger if exists on_auth_student_created on auth.users;
+drop function if exists public.advance_academic_session(), public.can_access_student(uuid), public.can_message(uuid),
+  public.can_provision_staff(text,text,text), public.claim_super_admin_bootstrap(), public.clear_stale_department_hod_assignment(),
+  public.create_student_profile(), public.current_profile_department(), public.current_profile_faculty(),
+  public.current_profile_level(), public.current_profile_name(), public.current_profile_role(),
+  public.current_profile_session(), public.get_academic_analytics(), public.has_own_result_document(text),
+  public.is_academic_admin(), public.is_assigned_adviser_for_current_student(uuid),
+  public.is_department_lecturer(uuid,text), public.is_faculty_lecturer(uuid,text),
+  public.protect_message_read_receipt(), public.protect_profile_role_and_cohort(),
+  public.protect_role_specific_profile_data(), public.protect_system_admin_role(),
+  public.release_super_admin_bootstrap_claim(), public.set_department_hod(text,uuid),
+  public.sync_student_result_courses() cascade;
 drop type if exists public.advisor_role cascade;
 drop type if exists public.result_status cascade;
 
@@ -87,6 +100,8 @@ end $$;
 create trigger on_auth_student_created after insert on auth.users for each row execute procedure public.create_student_profile();
 
 create or replace function public.current_role() returns public.advisor_role language sql stable security definer set search_path=public as $$ select role from public.profiles where id=(select auth.uid()) $$;
+create or replace function public.current_faculty_id() returns uuid language sql stable security definer set search_path=public as $$ select faculty_id from public.profiles where id=(select auth.uid()) $$;
+create or replace function public.current_department_id() returns uuid language sql stable security definer set search_path=public as $$ select department_id from public.profiles where id=(select auth.uid()) $$;
 create or replace function public.is_admin() returns boolean language sql stable security definer set search_path=public as $$ select public.current_role()='admin' $$;
 create or replace function public.is_same_department(target uuid) returns boolean language sql stable security definer set search_path=public as $$ select exists(select 1 from public.profiles mine join public.profiles theirs on theirs.id=target where mine.id=(select auth.uid()) and mine.department_id=theirs.department_id) $$;
 create or replace function public.is_assigned_adviser(target_student uuid) returns boolean language sql stable security definer set search_path=public as $$ select exists(select 1 from public.profiles p join public.student_profiles s on s.user_id=p.id join public.adviser_assignments a on a.department_id=p.department_id and a.programme=s.programme and a.admission_session=s.admission_session and a.level=s.level where p.id=target_student and a.lecturer_id=(select auth.uid()) and a.ends_at is null) $$;
@@ -115,13 +130,13 @@ create or replace function public.dashboard_summary() returns jsonb language plp
 
 alter table public.faculties enable row level security; alter table public.departments enable row level security; alter table public.profiles enable row level security; alter table public.student_profiles enable row level security; alter table public.academic_terms enable row level security; alter table public.courses enable row level security; alter table public.curriculum_courses enable row level security; alter table public.adviser_assignments enable row level security; alter table public.result_submissions enable row level security; alter table public.result_courses enable row level security; alter table public.messages enable row level security; alter table public.audit_events enable row level security;
 create policy "reference read" on public.faculties for select to authenticated using(true); create policy "department read" on public.departments for select to authenticated using(true); create policy "term read" on public.academic_terms for select to authenticated using(true); create policy "course read" on public.courses for select to authenticated using(true); create policy "curriculum read" on public.curriculum_courses for select to authenticated using(true);
-create policy "profile scoped read" on public.profiles for select to authenticated using(id=(select auth.uid()) or public.is_admin() or (role='student' and public.can_view_student(id)) or (public.current_role()='hod' and public.is_same_department(id)) or (public.current_role()='dean' and faculty_id=(select faculty_id from public.profiles where id=(select auth.uid()))));
+create policy "profile scoped read" on public.profiles for select to authenticated using(id=(select auth.uid()) or public.is_admin() or (role='student' and public.can_view_student(id)) or (public.current_role()='hod' and public.is_same_department(id)) or (public.current_role()='dean' and faculty_id=public.current_faculty_id()));
 create policy "own student details" on public.student_profiles for select to authenticated using(user_id=(select auth.uid()) or public.can_view_student(user_id));
-create policy "assignment scope read" on public.adviser_assignments for select to authenticated using(lecturer_id=(select auth.uid()) or public.current_role()='hod' and department_id=(select department_id from public.profiles where id=(select auth.uid())) or public.is_admin());
+create policy "assignment scope read" on public.adviser_assignments for select to authenticated using(lecturer_id=(select auth.uid()) or (public.current_role()='hod' and department_id=public.current_department_id()) or public.is_admin());
 create policy "result scope read" on public.result_submissions for select to authenticated using(public.can_view_student(student_id)); create policy "course result scope read" on public.result_courses for select to authenticated using(exists(select 1 from public.result_submissions s where s.id=submission_id and public.can_view_student(s.student_id)));
 create policy "message participant read" on public.messages for select to authenticated using(sender_id=(select auth.uid()) or recipient_id=(select auth.uid())); create policy "audit admin only" on public.audit_events for select to authenticated using(public.is_admin());
-revoke all on function public.current_role(),public.is_admin(),public.is_same_department(uuid),public.is_assigned_adviser(uuid),public.can_view_student(uuid),public.can_message(uuid),public.calculate_grade(numeric),public.submit_ocr_result(text,text,uuid),public.send_message(uuid,text),public.my_messages(),public.dashboard_summary() from public,anon;
-grant execute on function public.current_role(),public.is_admin(),public.is_same_department(uuid),public.is_assigned_adviser(uuid),public.can_view_student(uuid),public.can_message(uuid),public.calculate_grade(numeric),public.submit_ocr_result(text,text,uuid),public.send_message(uuid,text),public.my_messages(),public.dashboard_summary() to authenticated;
+revoke all on function public.current_role(),public.current_faculty_id(),public.current_department_id(),public.is_admin(),public.is_same_department(uuid),public.is_assigned_adviser(uuid),public.can_view_student(uuid),public.can_message(uuid),public.calculate_grade(numeric),public.submit_ocr_result(text,text,uuid),public.send_message(uuid,text),public.my_messages(),public.dashboard_summary() from public,anon;
+grant execute on function public.current_role(),public.current_faculty_id(),public.current_department_id(),public.is_admin(),public.is_same_department(uuid),public.is_assigned_adviser(uuid),public.can_view_student(uuid),public.can_message(uuid),public.calculate_grade(numeric),public.submit_ocr_result(text,text,uuid),public.send_message(uuid,text),public.my_messages(),public.dashboard_summary() to authenticated;
 
 insert into public.faculties(name) values ('Faculty of Computing & Information Technology') on conflict do nothing;
 insert into public.departments(faculty_id,name,code) select f.id,x.name,x.code from public.faculties f cross join (values ('Software Engineering','SWE'),('Cybersecurity','CYB'),('Data Science','DAS'),('Information and Communication Technology','ICT'),('Computer Science','CSC')) x(name,code) where f.name='Faculty of Computing & Information Technology' on conflict do nothing;

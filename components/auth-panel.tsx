@@ -118,7 +118,45 @@ export function AuthPanel() {
           );
         }
 
-        // Duplicate Matric/Registration number pre-check via Supabase RPC
+        const effectiveLevel =
+          entryMode === 'direct_entry' && Number(level) < 200 ? '200' : level;
+
+        // Programmatic server-side student & profile creation avoids browser session conflicts.
+        const regRes = await fetch('/api/auth/register-student', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: name.trim(),
+            matricNo: cleanMatric,
+            department,
+            entryMode,
+            admissionSession: session,
+            level: effectiveLevel,
+            password,
+            securityQuestion,
+            securityAnswer: securityAnswer.trim(),
+          }),
+        });
+
+        if (regRes.status !== 503) {
+          const regPayload = (await regRes.json()) as {
+            error?: string;
+            matricNo?: string;
+          };
+          if (!regRes.ok) {
+            throw new Error(regPayload.error || 'Unable to create student account.');
+          }
+          setIdentifier(regPayload.matricNo || cleanMatric);
+          setStatus({
+            type: 'success',
+            text: `Account created for ${regPayload.matricNo || cleanMatric}. Sign in with your password to open your dashboard.`,
+          });
+          setMode('login');
+          setPassword('');
+          return;
+        }
+
+        // Fallback if server Service Role key is not configured
         const { data: isAvailable, error: checkError } = await supabase.rpc(
           'check_matric_available',
           { target_matric: cleanMatric }
@@ -128,9 +166,6 @@ export function AuthPanel() {
             `An account is already registered with matriculation number ${cleanMatric}. Sign in instead or use Forgot Password to recover access.`
           );
         }
-
-        const effectiveLevel =
-          entryMode === 'direct_entry' && Number(level) < 200 ? '200' : level;
 
         const { data, error } = await supabase.auth.signUp({
           email,
@@ -160,17 +195,10 @@ export function AuthPanel() {
           throw error;
         }
 
-        // Supabase returns empty identities when an account with the derived email already exists.
         if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
           throw new Error(
             `An account is already registered with matriculation number ${cleanMatric}. Sign in instead or use Forgot Password.`
           );
-        }
-
-        if (data.session) {
-          await supabase.rpc('ensure_student_profile');
-          window.location.assign('/dashboard');
-          return;
         }
 
         setStatus({

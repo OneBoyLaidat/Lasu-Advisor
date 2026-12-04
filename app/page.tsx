@@ -1,16 +1,12 @@
 import { redirect } from 'next/navigation';
+import { createClient as createAdminClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
-import { AppShell, type NavItem } from '@/components/app-shell';
+import { AppShell } from '@/components/app-shell';
 import { AuthPanel } from '@/components/auth-panel';
 import { Icon, type IconName } from '@/components/icons';
+import type { Database } from '@/lib/database.types';
 
 export const dynamic = 'force-dynamic';
-
-const NAV_ITEMS: NavItem[] = [
-  { href: '#overview', label: 'Overview', icon: 'spark' },
-  { href: '#security', label: 'Trust & Privacy', icon: 'shield' },
-  { href: '#portal', label: 'Portal Sign-in', icon: 'lock' },
-];
 
 const PILLARS: Array<{ icon: IconName; title: string; copy: string }> = [
   {
@@ -49,11 +45,26 @@ export default async function Home() {
         data: { user },
       } = await supabase.auth.getUser();
       if (user) {
-        const { data: profile } = await supabase
+        let { data: profile } = await supabase
           .from('profiles')
           .select('id')
           .eq('id', user.id)
           .maybeSingle();
+
+        if (!profile && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+          const service = createAdminClient<Database>(
+            process.env.NEXT_PUBLIC_SUPABASE_URL,
+            process.env.SUPABASE_SERVICE_ROLE_KEY,
+            { auth: { autoRefreshToken: false, persistSession: false } }
+          );
+          const fallback = await service
+            .from('profiles')
+            .select('id')
+            .eq('id', user.id)
+            .maybeSingle();
+          profile = fallback.data;
+        }
+
         if (profile) {
           redirect('/dashboard');
         }
@@ -64,7 +75,7 @@ export default async function Home() {
   }
 
   return (
-    <AppShell navItems={NAV_ITEMS} brandHref="/">
+    <AppShell brandHref="/">
       <main className="page">
         <section className="hero" id="overview">
           <div className="hero-copy-col">
