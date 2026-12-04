@@ -10,7 +10,6 @@ grant select on public.faculties, public.departments, public.academic_terms, pub
   to anon, authenticated, service_role;
 grant select on public.profiles, public.student_profiles, public.adviser_assignments, public.result_submissions, public.result_courses, public.messages, public.audit_events
   to authenticated;
-grant select, update on public.password_reset_requests to authenticated;
 grant all on all tables in schema public to service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
 
@@ -92,6 +91,8 @@ create index if not exists password_reset_requests_status_idx
   on public.password_reset_requests(status, created_at desc);
 
 alter table public.password_reset_requests enable row level security;
+
+grant select, update on public.password_reset_requests to authenticated;
 
 drop policy if exists "admin reset request read" on public.password_reset_requests;
 create policy "admin reset request read"

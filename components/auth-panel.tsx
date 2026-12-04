@@ -156,57 +156,9 @@ export function AuthPanel() {
           return;
         }
 
-        // Fallback if server Service Role key is not configured
-        const { data: isAvailable, error: checkError } = await supabase.rpc(
-          'check_matric_available',
-          { target_matric: cleanMatric }
+        throw new Error(
+          'Student registration is temporarily unavailable because the server provisioning service is not configured. Please contact the administrator.'
         );
-        if (!checkError && isAvailable === false) {
-          throw new Error(
-            `An account is already registered with matriculation number ${cleanMatric}. Sign in instead or use Forgot Password to recover access.`
-          );
-        }
-
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            data: {
-              account_type: 'student',
-              full_name: name.trim(),
-              matric_no: cleanMatric,
-              department,
-              programme: department,
-              level: effectiveLevel,
-              admission_session: session,
-              entry_mode: entryMode,
-              security_question: securityQuestion,
-              security_answer: securityAnswer.trim(),
-            },
-          },
-        });
-
-        if (error) {
-          if (/already registered|already exists|duplicate|unique/i.test(error.message)) {
-            throw new Error(
-              `An account is already registered with matriculation number ${cleanMatric}. Sign in instead or use Forgot Password.`
-            );
-          }
-          throw error;
-        }
-
-        if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-          throw new Error(
-            `An account is already registered with matriculation number ${cleanMatric}. Sign in instead or use Forgot Password.`
-          );
-        }
-
-        setStatus({
-          type: 'success',
-          text: 'Registration complete. Sign in with your matriculation number and password.',
-        });
-        setMode('login');
-        setPassword('');
       } else {
         const { data, error } = await supabase.auth.signInWithPassword({
           email,
