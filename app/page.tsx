@@ -1,6 +1,10 @@
+import { redirect } from 'next/navigation';
+import { createClient } from '@/lib/supabase/server';
 import { AppShell, type NavItem } from '@/components/app-shell';
 import { AuthPanel } from '@/components/auth-panel';
 import { Icon, type IconName } from '@/components/icons';
+
+export const dynamic = 'force-dynamic';
 
 const NAV_ITEMS: NavItem[] = [
   { href: '#overview', label: 'Overview', icon: 'spark' },
@@ -34,7 +38,31 @@ const ROLES = [
   'Administrators',
 ];
 
-export default function Home() {
+export default async function Home() {
+  if (
+    process.env.NEXT_PUBLIC_SUPABASE_URL &&
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  ) {
+    try {
+      const supabase = await createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (user) {
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('id', user.id)
+          .maybeSingle();
+        if (profile) {
+          redirect('/dashboard');
+        }
+      }
+    } catch {
+      // Allow rendering the public auth portal if session lookup fails or redirects.
+    }
+  }
+
   return (
     <AppShell navItems={NAV_ITEMS} brandHref="/">
       <main className="page">
