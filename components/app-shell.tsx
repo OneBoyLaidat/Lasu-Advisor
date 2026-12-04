@@ -1,6 +1,9 @@
 'use client';
 
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import type { NotificationItem } from '@/lib/types';
 import { Brand } from './brand';
 import { Icon, type IconName } from './icons';
 import { ThemeToggle } from './theme-toggle';
@@ -9,6 +12,7 @@ export type NavItem = {
   href: string;
   label: string;
   icon: IconName;
+  badge?: number;
 };
 
 type AppShellProps = {
@@ -19,6 +23,9 @@ type AppShellProps = {
     name: string;
     role: string;
   };
+  notifications?: NotificationItem[];
+  unreadNotificationsCount?: number;
+  onMarkNotificationsRead?: () => void;
   onSignOut?: () => void;
   signingOut?: boolean;
 };
@@ -28,18 +35,31 @@ export function AppShell({
   navItems = [],
   brandHref = '/',
   userBadge,
+  notifications = [],
+  unreadNotificationsCount = 0,
+  onMarkNotificationsRead,
   onSignOut,
   signingOut = false,
 }: AppShellProps) {
+  const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setMenuOpen(false);
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setNotifOpen(false);
+      }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  function isNavActive(href: string) {
+    if (href === '/dashboard') return pathname === '/dashboard';
+    return pathname === href || pathname.startsWith(`${href}/`);
+  }
 
   return (
     <div className="app-shell">
@@ -52,17 +72,24 @@ export function AppShell({
               className={`topnav ${menuOpen ? 'nav-open' : ''}`}
               aria-label="Primary navigation"
             >
-              {navItems.map((item) => (
-                <a
-                  key={item.href}
-                  href={item.href}
-                  className="nav-link"
-                  onClick={() => setMenuOpen(false)}
-                >
-                  <Icon name={item.icon} size={15} />
-                  <span>{item.label}</span>
-                </a>
-              ))}
+              {navItems.map((item) => {
+                const active = isNavActive(item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`nav-link ${active ? 'is-active' : ''}`}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => setMenuOpen(false)}
+                  >
+                    <Icon name={item.icon} size={15} />
+                    <span>{item.label}</span>
+                    {item.badge && item.badge > 0 ? (
+                      <span className="nav-badge">{item.badge}</span>
+                    ) : null}
+                  </Link>
+                );
+              })}
               {onSignOut ? (
                 <button
                   type="button"
@@ -86,6 +113,62 @@ export function AppShell({
                 <span className="topbar-user-dot" aria-hidden="true" />
                 <span className="topbar-user-name">{userBadge.name}</span>
                 <span className="topbar-user-role">{userBadge.role}</span>
+              </div>
+            ) : null}
+
+            {userBadge ? (
+              <div className="notif-wrap">
+                <button
+                  type="button"
+                  className="icon-button notif-trigger"
+                  aria-label="In-app notifications"
+                  aria-expanded={notifOpen}
+                  onClick={() => setNotifOpen((prev) => !prev)}
+                >
+                  <Icon name="bell" size={17} />
+                  {unreadNotificationsCount > 0 ? (
+                    <span className="notif-dot">{unreadNotificationsCount}</span>
+                  ) : null}
+                </button>
+
+                {notifOpen ? (
+                  <div className="notif-popover card-elevated" role="dialog" aria-label="Notifications">
+                    <div className="notif-popover-header">
+                      <strong>Notifications</strong>
+                      {unreadNotificationsCount > 0 && onMarkNotificationsRead ? (
+                        <button
+                          type="button"
+                          className="field-action-link"
+                          onClick={onMarkNotificationsRead}
+                        >
+                          Mark all read
+                        </button>
+                      ) : null}
+                    </div>
+                    {notifications.length === 0 ? (
+                      <div className="notif-empty">No notifications yet.</div>
+                    ) : (
+                      <div className="notif-list">
+                        {notifications.slice(0, 6).map((n) => (
+                          <Link
+                            key={n.id}
+                            href={n.href || '/dashboard/profile'}
+                            className={`notif-item ${!n.read_at ? 'is-unread' : ''}`}
+                            onClick={() => setNotifOpen(false)}
+                          >
+                            <div className="notif-item-top">
+                              <strong>{n.title}</strong>
+                              <time dateTime={n.created_at}>
+                                {new Date(n.created_at).toLocaleDateString()}
+                              </time>
+                            </div>
+                            <p>{n.body}</p>
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -119,6 +202,30 @@ export function AppShell({
       </header>
 
       <div className="app-content">{children}</div>
+
+      {navItems.length > 0 ? (
+        <nav className="mobile-bottom-nav" aria-label="Mobile page navigation">
+          {navItems.map((item) => {
+            const active = isNavActive(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`mobile-bottom-link ${active ? 'is-active' : ''}`}
+                aria-current={active ? 'page' : undefined}
+              >
+                <span className="mobile-bottom-icon">
+                  <Icon name={item.icon} size={18} />
+                  {item.badge && item.badge > 0 ? (
+                    <span className="mobile-bottom-badge">{item.badge}</span>
+                  ) : null}
+                </span>
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+      ) : null}
     </div>
   );
 }

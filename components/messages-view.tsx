@@ -1,0 +1,636 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createClient } from '@/lib/supabase/browser';
+import type { ChatMessage, ChatThread, Profile } from '@/lib/types';
+import { Icon } from './icons';
+
+function getInitials(name: string) {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? '')
+    .join('');
+}
+
+function formatMessageTime(iso: string) {
+  const date = new Date(iso);
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatDateSeparator(iso: string) {
+  const date = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+    year: date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined,
+  });
+}
+
+function formatShortRelative(iso: string) {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return 'now';
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d`;
+}
+
+export function MessagesView({
+  profile,
+  initialActiveChats,
+  initialArchivedChats,
+}: {
+  profile: Profile;
+  initialActiveChats: ChatThread[];
+  initialArchivedChats: ChatThread[];
+}) {
+  const [activeChats, setActiveChats] = useState<ChatThread[]>(initialActiveChats);
+  const [archivedChats, setArchivedChats] = useState<ChatThread[]>(initialArchivedChats);
+  const [tab, setTab] = useState<'active' | 'archived'>('active');
+  const [search, setSearch] = useState('');
+  const [selectedChatId, setSelectedChatId] = useState<string | null>(
+    initialActiveChats[0]?.id ?? initialArchivedChats[0]?.id ?? null
+  );
+  const [mobileShowThread, setMobileShowThread] = useState(
+    initialActiveChats.length === 1 && profile.role === 'student'
+  );
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [partnerTyping, setPartnerTyping] = useState(false);
+  const [showProfileDrawer, setShowProfileDrawer] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const supabase = useMemo(() => createClient(), []);
+
+  const allChats = useMemo(
+    () => [...activeChats, ...archivedChats],
+    [activeChats, archivedChats]
+  );
+
+  const selectedChat = useMemo(
+    () => allChats.find((c) => c.id === selectedChatId) ?? null,
+    [allChats, selectedChatId]
+  );
+
+  const visibleList = useMemo(() => {
+    const source = tab === 'active' ? activeChats : archivedChats;
+    const q = search.trim().toLowerCase();
+    if (!q) return source;
+    return source.filter(
+      (c) =>
+        c.partner.name.toLowerCase().includes(q) ||
+        (c.partner.identifier ?? '').toLowerCase().includes(q) ||
+        (c.partner.department ?? '').toLowerCase().includes(q)
+    );
+  }, [tab, activeChats, archivedChats, search]);
+
+  const refreshThreads = useCallback(async () => {
+    try {
+      const res = await fetch('/api/portal/chats', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        activeChats?: ChatThread[];
+        archivedChats?: ChatThread[];
+      };
+      if (data.activeChats) setActiveChats(data.activeChats);
+      if (data.archivedChats) setArchivedChats(data.archivedChats);
+    } catch {
+      // Ignore transient polling errors
+    }
+  }, []);
+
+  const markChatRead = useCallback(async (chatId: string) => {
+    try {
+      const res = await fetch('/api/portal/chats', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatId }),
+      });
+      if (!res.ok) return;
+      const { read_at } = (await res.json()) as { read_at: string };
+      setActiveChats((prev) =>
+        prev.map((c) =>
+          c.id !== chatId
+            ? c
+            : {
+                ...c,
+                unread_count: 0,
+                messages: c.messages.map((m) =>
+                  !m.is_mine && !m.read_at ? { ...m, read_at } : m
+                ),
+              }
+        )
+      );
+    } catch {
+      // Ignore transient errors
+    }
+  }, []);
+
+  // Scroll to bottom when switching or receiving messages
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [selectedChat?.id, selectedChat?.messages.length, partnerTyping]);
+
+  // Mark incoming unread messages as read when opening an active chat
+  useEffect(() => {
+    if (selectedChat && selectedChat.status === 'active' && selectedChat.unread_count > 0) {
+      markChatRead(selectedChat.id);
+    }
+  }, [selectedChat, markChatRead]);
+
+  // Real-time Postgres changes + typing broadcast channel for active chat
+  useEffect(() => {
+    const dbChannel = supabase
+      .channel('portal-messages-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'messages' },
+        () => {
+          refreshThreads();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'chats' },
+        () => {
+          refreshThreads();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(dbChannel);
+    };
+  }, [supabase, refreshThreads]);
+
+  useEffect(() => {
+    if (!selectedChat || selectedChat.status !== 'active') {
+      setPartnerTyping(false);
+      return;
+    }
+
+    const typingChannel = supabase.channel(`typing:${selectedChat.id}`, {
+      config: { broadcast: { self: false } },
+    });
+
+    typingChannel
+      .on('broadcast', { event: 'typing' }, (payload) => {
+        const sender = payload.payload?.senderName;
+        if (sender && sender !== profile.full_name) {
+          setPartnerTyping(true);
+          if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+          typingTimeoutRef.current = setTimeout(() => setPartnerTyping(false), 2600);
+        }
+      })
+      .subscribe();
+
+    return () => {
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      supabase.removeChannel(typingChannel);
+    };
+  }, [supabase, selectedChat, profile.full_name]);
+
+  function broadcastTyping() {
+    if (!selectedChat || selectedChat.status !== 'active') return;
+    supabase.channel(`typing:${selectedChat.id}`).send({
+      type: 'broadcast',
+      event: 'typing',
+      payload: { senderName: profile.full_name },
+    });
+  }
+
+  async function sendMessage(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedChat || selectedChat.status !== 'active' || sending) return;
+    const text = draft.trim();
+    if (!text) return;
+
+    setErrorText(null);
+    setSending(true);
+    try {
+      const res = await fetch('/api/portal/chats', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatId: selectedChat.id, body: text }),
+      });
+      const payload = (await res.json()) as {
+        error?: string;
+        message?: ChatMessage;
+      };
+      if (!res.ok || !payload.message) {
+        setErrorText(payload.error || 'Unable to send message.');
+        return;
+      }
+
+      const newMsg = payload.message;
+      setDraft('');
+      setActiveChats((prev) =>
+        prev.map((c) =>
+          c.id !== selectedChat.id
+            ? c
+            : {
+                ...c,
+                updated_at: newMsg.created_at,
+                last_message: {
+                  body: newMsg.body,
+                  created_at: newMsg.created_at,
+                  is_mine: true,
+                },
+                messages: [...c.messages, newMsg],
+              }
+        )
+      );
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function openThread(chat: ChatThread) {
+    setSelectedChatId(chat.id);
+    setMobileShowThread(true);
+    setShowProfileDrawer(false);
+    setErrorText(null);
+  }
+
+  return (
+    <main className="page dm-page">
+      <div
+        className={`dm-shell card ${mobileShowThread ? 'is-thread-open' : ''}`}
+        aria-label="Direct messages"
+      >
+        {/* Left pane: Conversation List (Active + Archived) */}
+        <aside className="dm-sidebar">
+          <div className="dm-sidebar-top">
+            <div className="dm-sidebar-title-row">
+              <h1 className="dm-heading">Messages</h1>
+              <span className="badge-chip">
+                {activeChats.length} active
+              </span>
+            </div>
+
+            <div className="dm-tabs" role="tablist" aria-label="Conversation status">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'active'}
+                className={tab === 'active' ? 'active' : ''}
+                onClick={() => setTab('active')}
+              >
+                <Icon name="message" size={14} />
+                <span>Active ({activeChats.length})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'archived'}
+                className={tab === 'archived' ? 'active' : ''}
+                onClick={() => setTab('archived')}
+              >
+                <Icon name="archive" size={14} />
+                <span>Archived ({archivedChats.length})</span>
+              </button>
+            </div>
+
+            <div className="dm-search-wrap">
+              <span className="dm-search-icon">
+                <Icon name="search" size={15} />
+              </span>
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  tab === 'active' ? 'Search active chats…' : 'Search archived chats…'
+                }
+                aria-label="Search conversations"
+              />
+            </div>
+          </div>
+
+          <div className="dm-thread-list" role="list">
+            {visibleList.length === 0 ? (
+              <div className="dm-empty-list">
+                <Icon name={tab === 'active' ? 'message' : 'archive'} size={22} />
+                <p>
+                  {tab === 'active'
+                    ? profile.role === 'student'
+                      ? 'Your level advisor has not been assigned to this cohort yet.'
+                      : 'No active conversations in your advising scope yet.'
+                    : 'No archived conversations yet. Past chats move here automatically when an advisor changes.'}
+                </p>
+              </div>
+            ) : (
+              visibleList.map((chat) => {
+                const isSelected = chat.id === selectedChat?.id;
+                return (
+                  <button
+                    key={chat.id}
+                    type="button"
+                    role="listitem"
+                    className={`dm-thread-item ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() => openThread(chat)}
+                  >
+                    <div className="dm-avatar-ring">
+                      <div className="dm-avatar">
+                        {getInitials(chat.partner.name) || 'LA'}
+                      </div>
+                      {chat.status === 'active' ? (
+                        <span className="dm-presence-dot" aria-hidden="true" />
+                      ) : null}
+                    </div>
+
+                    <div className="dm-thread-meta">
+                      <div className="dm-thread-row">
+                        <strong className="dm-thread-name">{chat.partner.name}</strong>
+                        <span className="dm-thread-time">
+                          {formatShortRelative(chat.updated_at)}
+                        </span>
+                      </div>
+
+                      <div className="dm-thread-row">
+                        <span className="dm-thread-preview">
+                          {chat.last_message
+                            ? `${chat.last_message.is_mine ? 'You: ' : ''}${chat.last_message.body}`
+                            : `${chat.partner.role_label}${chat.partner.identifier ? ` · ${chat.partner.identifier}` : ''}`}
+                        </span>
+                        {chat.unread_count > 0 ? (
+                          <span className="dm-unread-pill">{chat.unread_count}</span>
+                        ) : chat.status === 'archived' ? (
+                          <span className="dm-archived-tag">Archived</span>
+                        ) : null}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        {/* Right pane: Social-Media Style DM Thread */}
+        <section className="dm-thread-pane" aria-label="Active conversation">
+          {!selectedChat ? (
+            <div className="dm-empty-thread">
+              <div className="dm-empty-icon">
+                <Icon name="message" size={28} />
+              </div>
+              <h2>Select a conversation</h2>
+              <p>
+                {profile.role === 'student'
+                  ? 'Your direct thread with your assigned level advisor appears here.'
+                  : 'Choose a student or colleague from your inbox to begin messaging.'}
+              </p>
+            </div>
+          ) : (
+            <>
+              <header className="dm-thread-header">
+                <div className="dm-header-left">
+                  <button
+                    type="button"
+                    className="icon-button dm-back-btn"
+                    onClick={() => setMobileShowThread(false)}
+                    aria-label="Back to conversations"
+                  >
+                    <Icon name="chevronLeft" size={18} />
+                  </button>
+
+                  <div className="dm-avatar-ring">
+                    <div className="dm-avatar">
+                      {getInitials(selectedChat.partner.name) || 'LA'}
+                    </div>
+                    {selectedChat.status === 'active' ? (
+                      <span className="dm-presence-dot" aria-hidden="true" />
+                    ) : null}
+                  </div>
+
+                  <div className="dm-header-identity">
+                    <div className="dm-header-name-row">
+                      <h2>{selectedChat.partner.name}</h2>
+                      <span className="badge-chip">
+                        {selectedChat.partner.role_label}
+                      </span>
+                      {selectedChat.status === 'archived' ? (
+                        <span className="dm-archived-tag">Read-only</span>
+                      ) : null}
+                    </div>
+                    <p className="dm-header-sub">
+                      {[
+                        selectedChat.partner.identifier,
+                        selectedChat.partner.department,
+                        selectedChat.partner.level,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || 'Lagos State University'}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => setShowProfileDrawer((prev) => !prev)}
+                  aria-expanded={showProfileDrawer}
+                >
+                  <Icon name="user" size={16} />
+                  <span>Details</span>
+                </button>
+              </header>
+
+              {showProfileDrawer ? (
+                <div className="dm-partner-card">
+                  <div className="dm-partner-grid">
+                    <div>
+                      <span>Name</span>
+                      <strong>{selectedChat.partner.name}</strong>
+                    </div>
+                    <div>
+                      <span>Role</span>
+                      <strong>{selectedChat.partner.role_label}</strong>
+                    </div>
+                    {selectedChat.partner.identifier ? (
+                      <div>
+                        <span>
+                          {selectedChat.partner.role === 'student'
+                            ? 'Matric No.'
+                            : 'Staff ID'}
+                        </span>
+                        <strong className="mono">{selectedChat.partner.identifier}</strong>
+                      </div>
+                    ) : null}
+                    <div>
+                      <span>Department</span>
+                      <strong>{selectedChat.partner.department || 'University-wide'}</strong>
+                    </div>
+                    <div>
+                      <span>Faculty</span>
+                      <strong>{selectedChat.partner.faculty || 'LASU Central'}</strong>
+                    </div>
+                    {selectedChat.partner.email ? (
+                      <div>
+                        <span>Staff Email</span>
+                        <strong>{selectedChat.partner.email}</strong>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {selectedChat.status === 'archived' ? (
+                <div className="dm-archived-banner" role="status">
+                  <Icon name="archive" size={16} />
+                  <span>
+                    This chat is archived (read-only)
+                    {selectedChat.archived_reason
+                      ? ` · ${selectedChat.archived_reason}`
+                      : ''}
+                    {selectedChat.archived_at
+                      ? ` on ${new Date(selectedChat.archived_at).toLocaleDateString()}`
+                      : ''}
+                    .
+                  </span>
+                </div>
+              ) : null}
+
+              <div className="dm-messages-scroll">
+                {selectedChat.messages.length === 0 ? (
+                  <div className="dm-zero-messages">
+                    <div className="dm-avatar dm-avatar-lg">
+                      {getInitials(selectedChat.partner.name) || 'LA'}
+                    </div>
+                    <strong>{selectedChat.partner.name}</strong>
+                    <span>
+                      {selectedChat.partner.role_label}
+                      {selectedChat.partner.department
+                        ? ` · ${selectedChat.partner.department}`
+                        : ''}
+                    </span>
+                    <p>
+                      {selectedChat.status === 'active'
+                        ? 'Send a message to start your academic advising conversation.'
+                        : 'No messages were exchanged in this archived thread.'}
+                    </p>
+                  </div>
+                ) : (
+                  selectedChat.messages.map((msg, idx) => {
+                    const prev = idx > 0 ? selectedChat.messages[idx - 1] : null;
+                    const showDate =
+                      !prev ||
+                      new Date(prev.created_at).toDateString() !==
+                        new Date(msg.created_at).toDateString();
+
+                    return (
+                      <div key={msg.id}>
+                        {showDate ? (
+                          <div className="dm-date-divider">
+                            <span>{formatDateSeparator(msg.created_at)}</span>
+                          </div>
+                        ) : null}
+
+                        <div
+                          className={`dm-bubble-row ${msg.is_mine ? 'is-mine' : 'is-theirs'}`}
+                        >
+                          {!msg.is_mine ? (
+                            <div className="dm-bubble-avatar" aria-hidden="true">
+                              {getInitials(selectedChat.partner.name) || 'A'}
+                            </div>
+                          ) : null}
+
+                          <div className="dm-bubble-stack">
+                            <div
+                              className={`dm-bubble ${msg.is_mine ? 'is-mine' : 'is-theirs'}`}
+                            >
+                              {msg.body}
+                            </div>
+                            <div className="dm-bubble-meta">
+                              <time dateTime={msg.created_at}>
+                                {formatMessageTime(msg.created_at)}
+                              </time>
+                              {msg.is_mine ? (
+                                <span
+                                  className={`dm-receipt ${msg.read_at ? 'is-seen' : ''}`}
+                                  title={
+                                    msg.read_at
+                                      ? `Seen ${formatMessageTime(msg.read_at)}`
+                                      : 'Delivered'
+                                  }
+                                >
+                                  <Icon
+                                    name={msg.read_at ? 'checkCheck' : 'check'}
+                                    size={13}
+                                  />
+                                  <span>{msg.read_at ? 'Seen' : 'Sent'}</span>
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+
+                {partnerTyping ? (
+                  <div className="dm-bubble-row is-theirs">
+                    <div className="dm-bubble-avatar" aria-hidden="true">
+                      {getInitials(selectedChat.partner.name) || 'A'}
+                    </div>
+                    <div className="dm-bubble is-theirs dm-typing-bubble" aria-label="Typing">
+                      <span className="dm-typing-dot" />
+                      <span className="dm-typing-dot" />
+                      <span className="dm-typing-dot" />
+                    </div>
+                  </div>
+                ) : null}
+
+                <div ref={messagesEndRef} />
+              </div>
+
+              {errorText ? (
+                <div className="notice error" style={{ margin: '0 16px 10px' }} role="alert">
+                  <Icon name="alert" size={16} />
+                  <span>{errorText}</span>
+                </div>
+              ) : null}
+
+              {selectedChat.status === 'active' ? (
+                <form className="dm-composer" onSubmit={sendMessage}>
+                  <input
+                    type="text"
+                    value={draft}
+                    maxLength={10000}
+                    onChange={(e) => {
+                      setDraft(e.target.value);
+                      broadcastTyping();
+                    }}
+                    placeholder={`Message ${selectedChat.partner.name}…`}
+                    aria-label="Message input"
+                  />
+                  <button
+                    type="submit"
+                    className="dm-send-btn"
+                    disabled={sending || !draft.trim()}
+                    aria-label="Send message"
+                  >
+                    <Icon name="send" size={17} />
+                  </button>
+                </form>
+              ) : null}
+            </>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+}

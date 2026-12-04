@@ -2,9 +2,18 @@
 
 import { useState } from 'react';
 import { createWorker } from 'tesseract.js';
+import {
+  calculateGradeFromScore,
+  getAcademicSessions,
+  getCurrentAcademicSession,
+  parseOcrCourses,
+  type ParsedOcrCourse,
+} from '@/lib/academic';
 import { normalizeMatric } from '@/lib/identity';
-import { createClient } from '@/lib/supabase/browser';
+import type { StudentAcademicOverview } from '@/lib/types';
 import { Icon } from './icons';
+
+const SESSIONS = getAcademicSessions();
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -12,9 +21,18 @@ function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function OcrUploader({ matricNo }: { matricNo: string }) {
+export function OcrUploader({
+  matricNo,
+  onSubmitted,
+}: {
+  matricNo: string;
+  onSubmitted?: (overview: StudentAcademicOverview) => void;
+}) {
   const [file, setFile] = useState<File | undefined>();
   const [text, setText] = useState('');
+  const [session, setSession] = useState<string>(getCurrentAcademicSession());
+  const [semester, setSemester] = useState<1 | 2>(1);
+  const [parsedRows, setParsedRows] = useState<ParsedOcrCourse[]>([]);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState<'idle' | 'scanning' | 'submitting'>('idle');
   const [status, setStatus] = useState<{
@@ -34,7 +52,56 @@ export function OcrUploader({ matricNo }: { matricNo: string }) {
     if (!nextFile) return;
     setFile(nextFile);
     setText('');
+    setParsedRows([]);
     setStatus(null);
+  }
+
+  function handleOcrTextChange(nextText: string) {
+    setText(nextText);
+    setParsedRows(parseOcrCourses(nextText));
+  }
+
+  function updateRow(
+    idx: number,
+    patch: Partial<{ course_code: string; course_title: string; units: number; score: number }>
+  ) {
+    setParsedRows((prev) =>
+      prev.map((row, i) => {
+        if (i !== idx) return row;
+        const nextScore = patch.score !== undefined ? patch.score : row.score;
+        const nextUnits = patch.units !== undefined ? patch.units : row.units;
+        const graded = calculateGradeFromScore(nextScore);
+        return {
+          ...row,
+          ...patch,
+          units: nextUnits,
+          score: nextScore,
+          grade: graded.grade,
+          grade_point: graded.gradePoint,
+          passed: graded.passed,
+        };
+      })
+    );
+  }
+
+  function addManualRow() {
+    const graded = calculateGradeFromScore(70);
+    setParsedRows((prev) => [
+      ...prev,
+      {
+        course_code: '',
+        course_title: '',
+        units: 3,
+        score: 70,
+        grade: graded.grade,
+        grade_point: graded.gradePoint,
+        passed: graded.passed,
+      },
+    ]);
+  }
+
+  function removeRow(idx: number) {
+    setParsedRows((prev) => prev.filter((_, i) => i !== idx));
   }
 
   async function scan() {
@@ -49,6 +116,9 @@ export function OcrUploader({ matricNo }: { matricNo: string }) {
     try {
       const { data } = await worker.recognize(file);
       setText(data.text);
+      const courses = parseOcrCourses(data.text);
+      setParsedRows(courses);
+
       const matched =
         Boolean(normalizedTarget) &&
         normalizeMatric(data.text).includes(normalizedTarget);
@@ -56,7 +126,7 @@ export function OcrUploader({ matricNo }: { matricNo: string }) {
         matched
           ? {
               type: 'success',
-              text: `Matriculation number ${normalizedTarget} verified. Review the extracted text and submit.`,
+              text: `Matriculation number ${normalizedTarget} verified (${courses.length} course row${courses.length === 1 ? '' : 's'} detected). Review the table below and submit.`,
             }
           : {
               type: 'error',
@@ -79,26 +149,43 @@ export function OcrUploader({ matricNo }: { matricNo: string }) {
 
   async function submit() {
     if (!hasMatch || busy !== 'idle') return;
-    const supabase = createClient();
     setBusy('submitting');
     setStatus({
       type: 'warning',
-      text: 'Saving verified result record…',
+      text: 'Saving verified result slip and course breakdown…',
     });
 
     try {
-      const { error } = await supabase.rpc('submit_ocr_result', {
-        ocr_text: text,
-        document_name: file?.name || 'result',
+      const res = await fetch('/api/portal/results', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ocrText: text,
+          documentName: file?.name || 'result-slip',
+          session,
+          semester,
+          courses: parsedRows.filter((r) => r.course_code.trim().length >= 3),
+        }),
       });
-      if (error) {
-        setStatus({ type: 'error', text: error.message });
-      } else {
+      const data = (await res.json()) as {
+        error?: string;
+        studentOverview?: StudentAcademicOverview;
+      };
+      if (!res.ok) {
         setStatus({
-          type: 'success',
-          text: 'Result verification saved to your academic record.',
+          type: 'error',
+          text: data.error || 'Unable to submit verified result.',
         });
+        return;
       }
+
+      if (data.studentOverview && onSubmitted) {
+        onSubmitted(data.studentOverview);
+      }
+      setStatus({
+        type: 'success',
+        text: `Result verification saved for ${session} (${semester === 1 ? 'First' : 'Second'} Semester).`,
+      });
     } finally {
       setBusy('idle');
     }
@@ -120,8 +207,8 @@ export function OcrUploader({ matricNo }: { matricNo: string }) {
               Result OCR verification
             </h2>
             <p className="panel-copy">
-              OCR checks only for your matriculation/registration number. Names
-              are never compared.
+              Upload your result slip to verify your matriculation number and
+              populate your semester table.
             </p>
           </div>
         </div>
@@ -144,7 +231,36 @@ export function OcrUploader({ matricNo }: { matricNo: string }) {
         </div>
         <div className={`ocr-step ${currentStep >= 3 ? 'active' : ''}`}>
           <span className="ocr-step-num">3</span>
-          <span>Review &amp; submit</span>
+          <span>Review table &amp; submit</span>
+        </div>
+      </div>
+
+      <div className="form-grid-2" style={{ marginBottom: 14 }}>
+        <div className="field">
+          <label htmlFor="ocr-session">Academic session</label>
+          <select
+            id="ocr-session"
+            value={session}
+            onChange={(e) => setSession(e.target.value)}
+          >
+            {SESSIONS.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor="ocr-semester">Semester</label>
+          <select
+            id="ocr-semester"
+            value={semester}
+            onChange={(e) => setSemester(e.target.value === '2' ? 2 : 1)}
+          >
+            <option value={1}>First Semester</option>
+            <option value={2}>Second Semester</option>
+          </select>
         </div>
       </div>
 
@@ -193,6 +309,7 @@ export function OcrUploader({ matricNo }: { matricNo: string }) {
             onClick={() => {
               setFile(undefined);
               setText('');
+              setParsedRows([]);
               setStatus(null);
             }}
           >
@@ -221,9 +338,7 @@ export function OcrUploader({ matricNo }: { matricNo: string }) {
           >
             <Icon name="checkCircle" size={16} />
             <span>
-              {busy === 'submitting'
-                ? 'Submitting…'
-                : 'Submit verified result'}
+              {busy === 'submitting' ? 'Submitting…' : 'Submit verified result'}
             </span>
           </button>
         ) : null}
@@ -244,8 +359,132 @@ export function OcrUploader({ matricNo }: { matricNo: string }) {
               id="ocr-extracted-text"
               className="ocr-textarea"
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => handleOcrTextChange(e.target.value)}
             />
+          </div>
+
+          <div className="ocr-parsed-header">
+            <div>
+              <strong>OCR Output Preview Table</strong>
+              <span>
+                Verify or adjust extracted course rows before saving to your
+                academic transcript.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={addManualRow}
+            >
+              <Icon name="plus" size={15} />
+              <span>Add course row</span>
+            </button>
+          </div>
+
+          <div className="results-table-wrap">
+            <table className="results-table">
+              <thead>
+                <tr>
+                  <th>Course Code</th>
+                  <th>Course Title</th>
+                  <th>Units</th>
+                  <th>Score</th>
+                  <th>Grade</th>
+                  <th>GP</th>
+                  <th>Status</th>
+                  <th aria-label="Remove row" />
+                </tr>
+              </thead>
+              <tbody>
+                {parsedRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="results-empty-cell">
+                      No course rows automatically detected in OCR text. Click
+                      &ldquo;Add course row&rdquo; to enter courses from the
+                      scanned slip.
+                    </td>
+                  </tr>
+                ) : (
+                  parsedRows.map((row, idx) => (
+                    <tr key={`${idx}-${row.course_code}`}>
+                      <td>
+                        <input
+                          type="text"
+                          className="table-input mono"
+                          value={row.course_code}
+                          placeholder="CSC 301"
+                          onChange={(e) =>
+                            updateRow(idx, {
+                              course_code: e.target.value.toUpperCase(),
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          className="table-input"
+                          value={row.course_title}
+                          placeholder="Course title"
+                          onChange={(e) =>
+                            updateRow(idx, { course_title: e.target.value })
+                          }
+                        />
+                      </td>
+                      <td style={{ width: 78 }}>
+                        <input
+                          type="text"
+                          className="table-input mono"
+                          value={String(row.units)}
+                          onChange={(e) => {
+                            const val = Number.parseInt(e.target.value || '0', 10);
+                            updateRow(idx, {
+                              units: Number.isFinite(val) ? Math.max(1, Math.min(12, val)) : 1,
+                            });
+                          }}
+                        />
+                      </td>
+                      <td style={{ width: 88 }}>
+                        <input
+                          type="text"
+                          className="table-input mono"
+                          value={String(row.score)}
+                          onChange={(e) => {
+                            const val = Number.parseFloat(e.target.value || '0');
+                            updateRow(idx, {
+                              score: Number.isFinite(val) ? Math.max(0, Math.min(100, val)) : 0,
+                            });
+                          }}
+                        />
+                      </td>
+                      <td>
+                        <span className={`grade-badge grade-${row.grade}`}>
+                          {row.grade}
+                        </span>
+                      </td>
+                      <td className="mono">{row.grade_point.toFixed(1)}</td>
+                      <td>
+                        <span
+                          className={`status-pill ${row.passed ? 'is-passed' : 'is-carryover'}`}
+                        >
+                          {row.passed ? 'Passed' : 'Carryover'}
+                        </span>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label="Remove course row"
+                          onClick={() => removeRow(idx)}
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       ) : null}
