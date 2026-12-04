@@ -12,7 +12,7 @@ export type Database = { public: { Tables: {
   messages: Table<{ id: string; sender_id: string; recipient_id: string; body: string; created_at: string; read_at: string | null }>;
   result_submissions: Table<{ id: string; student_id: string; submitted_at: string }>;
   result_courses: Table<{ id: string; submission_id: string }>;
-  student_profiles: Table<{ user_id: string; matric_no: string }>;
+  student_profiles: Table<{ user_id: string; matric_no: string; programme: string; level: number; admission_session: string }>;
   faculties: Table<{ id: string; name: string; created_at: string }>;
   academic_terms: Table<{ id: string; session: string; semester: number; is_active: boolean }>;
   courses: Table<{ id: string; department_id: string; code: string; title: string; units: number }>;

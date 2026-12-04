@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 164" fill="none">
+  <g transform="translate(120, 4)">
+    <path d="M60 11 L96 25 L60 39 L24 25 Z" stroke="#13743f" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M41 32 V42.5 Q60 35.5 79 42.5 V32" stroke="#13743f" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M31 27.8 V40.5" stroke="#13743f" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="31" cy="43.3" r="2.3" stroke="#c98a10" stroke-width="2.2"/>
+    <path d="M31 46 L27.5 54.5 H34.5 Z" stroke="#13743f" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M23.5 59 A37 37 0 0 0 75.6 96.5" stroke="#13743f" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M53 102 A40 40 0 0 0 97.5 49" stroke="#c98a10" stroke-width="3.6" stroke-linecap="round"/>
+    <circle cx="43" cy="54" r="4.8" stroke="#13743f" stroke-width="2.6"/>
+    <path d="M30 57 Q39 63 42.5 85 Q46 66 63.5 49.5 Q49 59 43 64 Q37.5 59 30 57 Z" stroke="#13743f" stroke-width="2.4" stroke-linejoin="round"/>
+    <rect x="53" y="79" width="6" height="10" rx="1.4" stroke="#13743f" stroke-width="2.4"/>
+    <rect x="61.5" y="73" width="6" height="16" rx="1.4" stroke="#13743f" stroke-width="2.4"/>
+    <rect x="70" y="66" width="6" height="23" rx="1.4" stroke="#13743f" stroke-width="2.4"/>
+    <rect x="78.5" y="58" width="6" height="31" rx="1.4" stroke="#13743f" stroke-width="2.4"/>
+    <path d="M50 74 Q69 65 84 44" stroke="#c98a10" stroke-width="2.8" stroke-linecap="round"/>
+    <path d="M79 44 L88.5 38.5 L87 49.5 Z" stroke="#c98a10" stroke-width="2.4" stroke-linejoin="round"/>
+  </g>
+  <text x="180" y="132" text-anchor="middle" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="28" letter-spacing="-0.02em">
+    <tspan font-weight="800" fill="#0d2216">LASU </tspan>
+    <tspan font-weight="500" fill="#0d2216">Advisor</tspan>
+  </text>
+  <line x1="36" y1="150" x2="88" y2="150" stroke="#13743f" stroke-width="1.6" stroke-linecap="round"/>
+  <text x="180" y="154" text-anchor="middle" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.14em">
+    <tspan fill="#13743f">TRACK. </tspan>
+    <tspan fill="#c98a10">ANALYZE. </tspan>
+    <tspan fill="#0d2216">ADVISE.</tspan>
+  </text>
+  <line x1="272" y1="150" x2="324" y2="150" stroke="#13743f" stroke-width="1.6" stroke-linecap="round"/>
+</svg>
