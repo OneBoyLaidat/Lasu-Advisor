@@ -1,44 +1,24 @@
-# LASU Advisor - Academic Performance & Advising System
+# LASU Advisor
 
-An academic performance tracker and advising enterprise platform tailored for Lagos State University (LASU). The system standardizes academic audits, tracks student progress under the Nigerian Universities Commission (NUC) 5.0 grading scale, and enables targeted advising interventions across faculties and departments.
+LASU Advisor is a Next.js 16 + Supabase academic advising application for students, lecturers/level advisers, HODs, Deans, and administrators.
 
----
+## Authentication
 
-## 🌟 Key Features
+- Students register and sign in with a matriculation/registration number plus password. The browser derives an internal, non-deliverable Supabase email credential; students never enter, view, or verify an email address.
+- Staff authenticate with their real email and password. Administrators create staff accounts through the protected server route.
+- Supabase Email confirmation must be disabled for student self-registration. Staff accounts are created as confirmed by the server-side Admin API.
 
-### 1. 🎓 Student Academic Dashboard
-- **Cumulative & Semester CGPA Tracking**: Real-time metric computations against official NUC 5.0 grade points.
-- **Transcript & Result OCR Scanner**: PDF.js and local Tesseract.js extract text and scan pages in the browser; students review detected results before they are saved to Supabase.
-- **Advising & Appointment Booking**: Direct booking system with designated departmental Level Advisers.
-- **Academic Progress Ring**: Visual breakdown of completed units, registered credits, and carryover flags.
+## Local setup
 
-### 2. 👨‍🏫 Level Adviser & Lecturer Portal
-- **Advisee Roster Management**: Comprehensive student cohort oversight with compliance status and academic standing filters.
-- **Early Warning & At-Risk Intervention**: Instant detection of students below 2.50 CGPA or with carryover deficiencies.
-- **One-Click Nudge System**: Dispatch official result submission reminders and schedule advising sessions.
-- **Today's Agenda**: Real-time advising session scheduler with reminder toggles.
+1. Copy `.env.example` to `.env.local` and fill the values.
+2. Apply `supabase/migrations/202612040001_fresh_lasu_advisor_architecture.sql` to a new Supabase project. It replaces the legacy schema, so export data before applying it to an existing project.
+3. Enable Realtime replication for `public.messages` in Supabase Dashboard.
+4. Run `npm install`, then `npm run dev`.
 
-### 3. 🏛️ Faculty Executive Overview & Macro Analytics
-- **NUC Benchmark Distribution**: Macro-level performance distribution (First Class, Second Class Upper/Lower, Third Class, Pass/Fail).
-- **Faculty & Departmental Breakdown**: Comparative performance analytics across faculties and academic departments.
-- **Accreditation & Audit Reporting**: Instant exportable academic audit reports.
+## Deployment
 
-### 4. 🎨 Design & Experience
-- **Default High-Contrast Dark Mode**: Polished dark theme by default with light/dark/system toggle support.
-- **LASU Brand Identity**: Official university insignia, emblems, and Lagos State University color palette.
-- **Responsive Architecture**: Optimized for desktop workstations, tablets, and mobile screens.
+Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and server-only `SUPABASE_SERVICE_ROLE_KEY` in Vercel. Deploy with `npm run build`.
 
----
+## Result verification
 
-## 🛠️ Technology Stack
-
-- **Framework**: React 18+ with TypeScript
-- **Build Tool**: Vite
-- **Styling**: Tailwind CSS
-- **Icons**: Google Material Symbols & Lucide React
-
----
-
-## 📄 License
-
-This project is developed for academic auditing and advising workflows at Lagos State University.
+OCR runs in the browser. A result can be submitted only where the normalized matriculation/registration number is found in OCR text. The code never extracts, compares, or validates a name. For production-grade document provenance, upload the original document to a private Storage bucket and invoke the same `submit_ocr_result` RPC only after the server-side OCR job records its text.

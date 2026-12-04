@@ -1,9 +1,8 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "experimentalDecorators": true,
-    "useDefineForClassFields": false,
-    "module": "ESNext",
+    "strict": true,
+    "module": "esnext",
     "lib": [
       "ES2022",
       "DOM",
@@ -14,16 +13,17 @@
     "isolatedModules": true,
     "moduleDetection": "force",
     "allowJs": true,
-    "jsx": "react-jsx",
+    "jsx": "preserve",
     "paths": {
       "@/*": [
         "./*"
       ]
     },
-    "types": ["vite/client", "node"],
-    "allowImportingTsExtensions": true,
-    "noEmit": true
+    "types": ["node"],
+    "noEmit": true,
+    "incremental": true,
+    "plugins": [{ "name": "next" }]
   },
-  "include": ["src"],
-  "exclude": ["api", "scratch", "dist", "node_modules", "netlify"]
+  "include": ["next-env.d.ts", "app/**/*.ts", "app/**/*.tsx", "components/**/*.ts", "components/**/*.tsx", "lib/**/*.ts", "middleware.ts", ".next/types/**/*.ts"],
+  "exclude": ["api", "src", "dist", "node_modules", "netlify"]
 }
