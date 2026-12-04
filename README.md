@@ -17,7 +17,27 @@ LASU Advisor is a Next.js 16 + Supabase academic advising application for studen
 
 ## Deployment
 
-Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and server-only `SUPABASE_SERVICE_ROLE_KEY` in Vercel. Deploy with `npm run build`.
+Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and server-only `SUPABASE_SERVICE_ROLE_KEY` in Vercel. Vercel uses `npm install` (not `npm ci`) until the lockfile is regenerated in a trusted local environment; this resolves the currently committed stale lockfile. Deploy with `npm run build`.
+
+## End-to-end test profiles
+
+Set a strong `TEST_PROFILE_SEED_SECRET` in Vercel, then make one authenticated request after the database migration has been applied:
+
+```bash
+curl -X POST https://lasuadvisor.vercel.app/api/bootstrap/test-profiles -H "x-test-profile-secret: YOUR_SECRET"
+```
+
+The response supplies these reusable test accounts, all with password `LasuTest!2026`:
+
+| Role | Identifier |
+| --- | --- |
+| Student | `CSC/26/0001` |
+| Lecturer / adviser | `lecturer.test@lasuadvisor.test` |
+| HOD | `hod.test@lasuadvisor.test` |
+| Dean | `dean.test@lasuadvisor.test` |
+| Admin | `admin.test@lasuadvisor.test` |
+
+The route is disabled unless its secret is configured and is idempotent, so it can safely be retried. Remove `TEST_PROFILE_SEED_SECRET` after verification to disable it.
 
 ## Result verification
 
