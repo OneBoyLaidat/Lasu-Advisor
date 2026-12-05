@@ -14,6 +14,7 @@ export type IconName =
   | 'checkCircle'
   | 'chevron'
   | 'chevronLeft'
+  | 'clock'
   | 'copy'
   | 'eye'
   | 'eyeOff'
@@ -24,6 +25,7 @@ export type IconName =
   | 'lock'
   | 'logout'
   | 'mail'
+  | 'mapPin'
   | 'menu'
   | 'message'
   | 'moon'
@@ -37,9 +39,12 @@ export type IconName =
   | 'spark'
   | 'sun'
   | 'trash'
+  | 'trendingDown'
+  | 'trendingUp'
   | 'upload'
   | 'user'
   | 'users'
+  | 'video'
   | 'x';
 
 const paths: Record<IconName, React.ReactNode> = {
@@ -108,6 +113,12 @@ const paths: Record<IconName, React.ReactNode> = {
   ),
   chevron: <path d="m6 9 6 6 6-6" />,
   chevronLeft: <path d="m15 18-6-6 6-6" />,
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
   copy: (
     <>
       <rect x="9" y="9" width="11" height="11" rx="2" />
@@ -169,6 +180,12 @@ const paths: Record<IconName, React.ReactNode> = {
     <>
       <rect x="3" y="5" width="18" height="14" rx="2" />
       <path d="m3 7 9 6 9-6" />
+    </>
+  ),
+  mapPin: (
+    <>
+      <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+      <circle cx="12" cy="10" r="3" />
     </>
   ),
   menu: <path d="M4 6h16M4 12h16M4 18h16" />,
@@ -235,6 +252,18 @@ const paths: Record<IconName, React.ReactNode> = {
       <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
     </>
   ),
+  trendingDown: (
+    <>
+      <path d="m22 17-8.5-8.5-5 5L2 7" />
+      <path d="M16 17h6v-6" />
+    </>
+  ),
+  trendingUp: (
+    <>
+      <path d="m22 7-8.5 8.5-5-5L2 17" />
+      <path d="M16 7h6v6" />
+    </>
+  ),
   upload: (
     <>
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -252,6 +281,12 @@ const paths: Record<IconName, React.ReactNode> = {
     <>
       <circle cx="9" cy="8" r="3" />
       <path d="M3 20a6 6 0 0 1 12 0M16 11a3 3 0 0 0 0-6M17 20h4a6 6 0 0 0-4-5.7" />
+    </>
+  ),
+  video: (
+    <>
+      <rect x="2" y="6" width="14" height="12" rx="2" />
+      <path d="m16 10 6-3v10l-6-3Z" />
     </>
   ),
   x: <path d="m6 6 12 12M18 6 6 18" />,

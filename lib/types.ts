@@ -1,7 +1,18 @@
 export type Role = 'student' | 'lecturer' | 'hod' | 'dean' | 'admin';
 export type EntryMode = 'utme' | 'direct_entry';
 
+export type DegreeClassification =
+  | 'First Class'
+  | 'Second Class Upper'
+  | 'Second Class Lower'
+  | 'Third Class'
+  | 'Pass / Probation'
+  | 'Unclassified';
+
+export type TrendDirection = 'up' | 'down' | 'flat' | 'none';
+
 export type AdvisorSummary = {
+  id?: string;
   name: string;
   staff_id: string | null;
   department: string | null;
@@ -50,11 +61,14 @@ export type KpiCard = {
   note: string;
   icon: 'award' | 'book' | 'alert' | 'users' | 'shield' | 'fileText' | 'lock' | 'graduation';
   tone?: 'default' | 'brand' | 'warning' | 'danger';
+  badge?: string | null;
+  delta?: string | null;
+  deltaTone?: 'up' | 'down' | 'flat';
 };
 
 export type NotificationItem = {
   id: string;
-  kind: 'advisor_reassigned' | 'message' | 'result' | 'system';
+  kind: 'advisor_reassigned' | 'message' | 'result' | 'meeting' | 'system';
   title: string;
   body: string;
   href: string | null;
@@ -80,6 +94,7 @@ export type ChatThread = {
   updated_at: string;
   unread_count: number;
   partner: {
+    user_id: string;
     name: string;
     role: Role;
     role_label: string;
@@ -117,6 +132,7 @@ export type SemesterBreakdown = {
   semester: 1 | 2;
   label: string;
   gpa: number;
+  gpa_delta: number | null;
   total_units: number;
   passed_units: number;
   courses_passed: number;
@@ -126,6 +142,14 @@ export type SemesterBreakdown = {
 
 export type StudentAcademicOverview = {
   cgpa: number | null;
+  previous_cgpa: number | null;
+  cgpa_delta: number | null;
+  cgpa_trend: TrendDirection;
+  degree_class: DegreeClassification;
+  is_at_risk: boolean;
+  last_semester_gpa: number | null;
+  last_semester_label: string | null;
+  last_semester_gpa_delta: number | null;
   credits_earned: number;
   credits_attempted: number;
   credits_required: number;
@@ -145,12 +169,18 @@ export type StudentAcademicOverview = {
 };
 
 export type CohortStudentResultSummary = {
+  user_id: string;
   matric_no: string;
   full_name: string;
   programme: string;
   level: number;
   admission_session: string;
   cgpa: number | null;
+  cgpa_delta: number | null;
+  cgpa_trend: TrendDirection;
+  degree_class: DegreeClassification;
+  is_at_risk: boolean;
+  last_semester_gpa: number | null;
   credits_earned: number;
   credits_required: number;
   courses_passed: number;
@@ -158,3 +188,57 @@ export type CohortStudentResultSummary = {
   submissions_count: number;
   semesters: SemesterBreakdown[];
 };
+
+export type AtRiskStudentAlert = {
+  user_id: string;
+  full_name: string;
+  matric_no: string;
+  programme: string;
+  level: number;
+  cgpa: number;
+  cgpa_delta: number | null;
+  degree_class: DegreeClassification;
+  carryovers: number;
+  last_semester_gpa: number | null;
+};
+
+export type MeetingMode = 'in_person' | 'virtual';
+
+export type MeetingStatus =
+  | 'requested'
+  | 'confirmed'
+  | 'rescheduled'
+  | 'completed'
+  | 'cancelled';
+
+export type AdvisingMeeting = {
+  id: string;
+  student_id: string;
+  advisor_id: string;
+  requested_by: string;
+  title: string;
+  agenda: string | null;
+  meeting_mode: MeetingMode;
+  location_or_link: string | null;
+  scheduled_for: string;
+  duration_minutes: number;
+  status: MeetingStatus;
+  response_note: string | null;
+  created_at: string;
+  updated_at: string;
+  student_name: string;
+  student_matric: string | null;
+  advisor_name: string;
+  advisor_staff_id: string | null;
+  is_requester: boolean;
+};
+
+export type AdvisingStudentOption = {
+  user_id: string;
+  full_name: string;
+  matric_no: string;
+  level: number;
+  cgpa: number | null;
+  is_at_risk: boolean;
+};
+

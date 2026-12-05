@@ -7,6 +7,7 @@ import {
   formatEntryMode,
   getAcademicSessions,
   getCurrentAcademicSession,
+  getDegreeClassification,
   parseOcrCourses,
 } from '../lib/academic';
 
@@ -104,6 +105,13 @@ test('computes CGPA, credits earned, carryovers, courses passed, and per-semeste
   );
 
   assert.equal(overview.cgpa, 3.0);
+  assert.equal(overview.previous_cgpa, 2.5);
+  assert.equal(overview.cgpa_delta, 0.5);
+  assert.equal(overview.cgpa_trend, 'up');
+  assert.equal(overview.degree_class, 'Second Class Lower');
+  assert.equal(overview.is_at_risk, false);
+  assert.equal(overview.last_semester_gpa, 4.0);
+  assert.equal(overview.last_semester_gpa_delta, 1.5);
   assert.equal(overview.credits_earned, 6);
   assert.equal(overview.credits_required, 120);
   assert.equal(overview.courses_passed, 2);
@@ -111,5 +119,65 @@ test('computes CGPA, credits earned, carryovers, courses passed, and per-semeste
   assert.equal(overview.semesters.length, 2);
   assert.equal(overview.semesters[0].label, '2025/2026 · Second Semester');
   assert.equal(overview.semesters[0].gpa, 4.0);
+  assert.equal(overview.semesters[0].gpa_delta, 1.5);
   assert.equal(overview.semesters[1].gpa, 2.5);
+  assert.equal(overview.semesters[1].gpa_delta, null);
+});
+
+test('classifies Nigerian 5.00 degree classes and flags anything below 2.40 as at risk', () => {
+  assert.equal(getDegreeClassification(4.72).label, 'First Class');
+  assert.equal(getDegreeClassification(4.72).isAtRisk, false);
+
+  assert.equal(getDegreeClassification(3.85).label, 'Second Class Upper');
+  assert.equal(getDegreeClassification(3.85).isAtRisk, false);
+
+  assert.equal(getDegreeClassification(2.4).label, 'Second Class Lower');
+  assert.equal(getDegreeClassification(2.4).isAtRisk, false);
+
+  assert.equal(getDegreeClassification(2.39).label, 'Third Class');
+  assert.equal(getDegreeClassification(2.39).isAtRisk, true);
+
+  assert.equal(getDegreeClassification(1.2).label, 'Pass / Probation');
+  assert.equal(getDegreeClassification(1.2).isAtRisk, true);
+
+  assert.equal(getDegreeClassification(null).label, 'Unclassified');
+  assert.equal(getDegreeClassification(null).isAtRisk, false);
+});
+
+test('detects CGPA drop and marks student at risk when falling below Second Class Lower', () => {
+  const dropped = computeStudentAcademicOverview([
+    {
+      id: 's1',
+      course_code: 'CSC 101',
+      course_title: 'Intro CS',
+      units: 3,
+      score: 62,
+      grade: 'B',
+      grade_point: 4,
+      passed: true,
+      session: '2024/2025',
+      semester: 1,
+    },
+    {
+      id: 's2',
+      course_code: 'CSC 102',
+      course_title: 'Algorithms',
+      units: 3,
+      score: 30,
+      grade: 'F',
+      grade_point: 0,
+      passed: false,
+      session: '2024/2025',
+      semester: 2,
+    },
+  ]);
+
+  assert.equal(dropped.previous_cgpa, 4.0);
+  assert.equal(dropped.cgpa, 2.0);
+  assert.equal(dropped.cgpa_delta, -2.0);
+  assert.equal(dropped.cgpa_trend, 'down');
+  assert.equal(dropped.degree_class, 'Third Class');
+  assert.equal(dropped.is_at_risk, true);
+  assert.equal(dropped.last_semester_gpa, 0);
+  assert.equal(dropped.last_semester_gpa_delta, -4.0);
 });

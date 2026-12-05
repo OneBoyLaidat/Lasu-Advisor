@@ -1,13 +1,17 @@
 import { redirect } from 'next/navigation';
 import {
   getAuthenticatedPortalContext,
-  getDashboardKpis,
+  getDashboardOverviewData,
 } from '@/lib/portal/server';
 import { DashboardView } from '@/components/dashboard-view';
 
 export const dynamic = 'force-dynamic';
 
-export default async function DashboardPage() {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ scheduleWith?: string }>;
+}) {
   const ctx = await getAuthenticatedPortalContext();
   if (!ctx.authenticated) {
     redirect('/');
@@ -16,6 +20,21 @@ export default async function DashboardPage() {
     return null;
   }
 
-  const kpis = await getDashboardKpis(ctx);
-  return <DashboardView profile={ctx.profile} kpis={kpis} />;
+  const [data, resolvedParams] = await Promise.all([
+    getDashboardOverviewData(ctx),
+    searchParams,
+  ]);
+
+  return (
+    <DashboardView
+      profile={ctx.profile}
+      kpis={data.kpis}
+      studentOverview={data.studentOverview}
+      atRiskStudents={data.atRiskStudents}
+      cohortResults={data.cohortResults}
+      initialMeetings={data.meetings}
+      advisingStudents={data.advisingStudents}
+      initialScheduleWith={resolvedParams?.scheduleWith ?? null}
+    />
+  );
 }

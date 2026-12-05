@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/browser';
 import type { ChatMessage, ChatThread, Profile } from '@/lib/types';
@@ -437,15 +438,29 @@ export function MessagesView({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  className="ghost-button"
-                  onClick={() => setShowProfileDrawer((prev) => !prev)}
-                  aria-expanded={showProfileDrawer}
-                >
-                  <Icon name="user" size={16} />
-                  <span>Details</span>
-                </button>
+                <div className="dm-header-actions">
+                  {selectedChat.status === 'active' ? (
+                    <Link
+                      href={`/dashboard?scheduleWith=${encodeURIComponent(
+                        selectedChat.partner.user_id
+                      )}#meetings`}
+                      className="secondary-button dm-schedule-link"
+                    >
+                      <Icon name="calendar" size={15} />
+                      <span>Schedule meeting</span>
+                    </Link>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    onClick={() => setShowProfileDrawer((prev) => !prev)}
+                    aria-expanded={showProfileDrawer}
+                  >
+                    <Icon name="user" size={16} />
+                    <span>Details</span>
+                  </button>
+                </div>
               </header>
 
               {showProfileDrawer ? (

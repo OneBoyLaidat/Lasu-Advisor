@@ -1,7 +1,9 @@
 import type {
+  DegreeClassification,
   ResultCourseRow,
   SemesterBreakdown,
   StudentAcademicOverview,
+  TrendDirection,
 } from './types';
 
 export type EntryMode = 'utme' | 'direct_entry';
@@ -23,6 +25,70 @@ export const SECURITY_QUESTIONS = [
 ] as const;
 
 export type GradeLetter = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+
+export const AT_RISK_CGPA_CUTOFF = 2.4;
+
+/**
+ * Nigerian university 5.00 CGPA classification scale:
+ * - First Class: 4.50 – 5.00
+ * - Second Class Upper: 3.50 – 4.49
+ * - Second Class Lower: 2.40 – 3.49
+ * - Third Class: 1.50 – 2.39 (At Risk)
+ * - Pass / Probation: < 1.50 (At Risk)
+ */
+export function getDegreeClassification(cgpa: number | null): {
+  label: DegreeClassification;
+  shortLabel: string;
+  isAtRisk: boolean;
+  tone: 'default' | 'brand' | 'warning' | 'danger';
+} {
+  if (cgpa === null || !Number.isFinite(cgpa)) {
+    return {
+      label: 'Unclassified',
+      shortLabel: 'Unclassified',
+      isAtRisk: false,
+      tone: 'default',
+    };
+  }
+  if (cgpa >= 4.5) {
+    return {
+      label: 'First Class',
+      shortLabel: 'First Class',
+      isAtRisk: false,
+      tone: 'brand',
+    };
+  }
+  if (cgpa >= 3.5) {
+    return {
+      label: 'Second Class Upper',
+      shortLabel: '2:1 Upper',
+      isAtRisk: false,
+      tone: 'brand',
+    };
+  }
+  if (cgpa >= AT_RISK_CGPA_CUTOFF) {
+    return {
+      label: 'Second Class Lower',
+      shortLabel: '2:2 Lower',
+      isAtRisk: false,
+      tone: 'default',
+    };
+  }
+  if (cgpa >= 1.5) {
+    return {
+      label: 'Third Class',
+      shortLabel: 'Third Class',
+      isAtRisk: true,
+      tone: 'warning',
+    };
+  }
+  return {
+    label: 'Pass / Probation',
+    shortLabel: 'Pass',
+    isAtRisk: true,
+    tone: 'danger',
+  };
+}
 
 /**
  * Computes the current academic session using the Nigerian university calendar
@@ -176,7 +242,7 @@ export function computeStudentAcademicOverview(
     semesterMap.set(key, list);
   }
 
-  const semesters: SemesterBreakdown[] = Array.from(semesterMap.entries())
+  const rawSemesters: SemesterBreakdown[] = Array.from(semesterMap.entries())
     .map(([key, rows]) => {
       const first = rows[0];
       let totalUnits = 0;
@@ -203,6 +269,7 @@ export function computeStudentAcademicOverview(
         semester: first.semester,
         label: `${first.session} · ${first.semester === 1 ? 'First' : 'Second'} Semester`,
         gpa,
+        gpa_delta: null,
         total_units: totalUnits,
         passed_units: passedUnits,
         courses_passed: coursesPassed,
@@ -214,6 +281,15 @@ export function computeStudentAcademicOverview(
       if (a.session !== b.session) return b.session.localeCompare(a.session);
       return b.semester - a.semester;
     });
+
+  // Compute semester-to-semester GPA delta (semesters are sorted newest-first)
+  const semesters: SemesterBreakdown[] = rawSemesters.map((sem, idx) => {
+    const prev = rawSemesters[idx + 1];
+    return {
+      ...sem,
+      gpa_delta: prev ? Number((sem.gpa - prev.gpa).toFixed(2)) : null,
+    };
+  });
 
   let totalUnitsAttempted = 0;
   let totalPointsAll = 0;
@@ -248,8 +324,47 @@ export function computeStudentAcademicOverview(
       ? Number((totalPointsAll / totalUnitsAttempted).toFixed(2))
       : null;
 
+  // Cumulative CGPA prior to the most recent semester
+  let previousCgpa: number | null = null;
+  if (semesters.length >= 2) {
+    let priorUnits = 0;
+    let priorPoints = 0;
+    for (const priorSem of semesters.slice(1)) {
+      for (const c of priorSem.courses) {
+        priorUnits += c.units;
+        priorPoints += c.units * c.grade_point;
+      }
+    }
+    if (priorUnits > 0) {
+      previousCgpa = Number((priorPoints / priorUnits).toFixed(2));
+    }
+  }
+
+  const cgpaDelta =
+    cgpa !== null && previousCgpa !== null
+      ? Number((cgpa - previousCgpa).toFixed(2))
+      : null;
+
+  let cgpaTrend: TrendDirection = 'none';
+  if (cgpaDelta !== null) {
+    if (cgpaDelta > 0) cgpaTrend = 'up';
+    else if (cgpaDelta < 0) cgpaTrend = 'down';
+    else cgpaTrend = 'flat';
+  }
+
+  const latestSem = semesters[0] ?? null;
+  const classification = getDegreeClassification(cgpa);
+
   return {
     cgpa,
+    previous_cgpa: previousCgpa,
+    cgpa_delta: cgpaDelta,
+    cgpa_trend: cgpaTrend,
+    degree_class: classification.label,
+    is_at_risk: classification.isAtRisk,
+    last_semester_gpa: latestSem ? latestSem.gpa : null,
+    last_semester_label: latestSem ? latestSem.label : null,
+    last_semester_gpa_delta: latestSem ? latestSem.gpa_delta : null,
     credits_earned: creditsEarned,
     credits_attempted: totalUnitsAttempted,
     credits_required: requiredCredits,

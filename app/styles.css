@@ -2698,3 +2698,512 @@ textarea:focus {
     display: inline-grid;
   }
 }
+
+/* ==========================================================================
+   Academic Standing, CGPA Trends, Expandable Breakdowns & Advising Meetings
+   ========================================================================== */
+
+.metric-value-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kpi-class-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: var(--surface-muted);
+  color: var(--ink-secondary);
+  border: 1px solid var(--line);
+}
+
+.kpi-class-badge.tone-brand {
+  background: var(--brand-soft);
+  color: var(--brand);
+  border-color: color-mix(in srgb, var(--brand) 28%, transparent);
+}
+
+.kpi-class-badge.tone-warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+}
+
+.kpi-class-badge.tone-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+
+.metric-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-delta.is-up {
+  color: var(--brand);
+}
+
+.metric-delta.is-down {
+  color: var(--danger);
+}
+
+.metric-delta.is-flat {
+  color: var(--muted);
+}
+
+.risk-alert-banner {
+  margin-top: 20px;
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.risk-alert-banner.is-danger {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+.risk-alert-banner.is-nominal {
+  background: var(--brand-soft);
+  border-color: color-mix(in srgb, var(--brand) 28%, transparent);
+}
+
+.risk-alert-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.risk-alert-content h2 {
+  margin: 0;
+  font-family: var(--font-display), 'Plus Jakarta Sans', sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.risk-alert-content p {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+}
+
+.risk-alert-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.risk-alert-icon.is-brand {
+  background: color-mix(in srgb, var(--brand) 16%, transparent);
+  color: var(--brand);
+}
+
+.risk-alert-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.panel-icon.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.risk-cohort-panel {
+  margin-top: 20px;
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+}
+
+.risk-student-list {
+  display: grid;
+  gap: 10px;
+}
+
+.risk-student-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.risk-student-info {
+  display: grid;
+  gap: 3px;
+}
+
+.risk-student-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.risk-student-meta {
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.risk-student-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dash-workspace-grid {
+  margin-top: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.dash-sem-stack {
+  display: grid;
+  gap: 10px;
+}
+
+.dash-sem-item {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.dash-sem-item.is-expanded {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.dash-sem-trigger {
+  width: 100%;
+  padding: 13px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  transition: background-color 0.14s ease;
+}
+
+.dash-sem-trigger:hover {
+  background: var(--surface-muted);
+}
+
+.dash-sem-left {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dash-sem-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dash-sem-title-row strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.dash-sem-meta {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-sem-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.dash-sem-gpa {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-delta-tag {
+  font-family: var(--font-mono), monospace;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-delta-tag.is-up {
+  color: var(--brand);
+}
+
+.dash-delta-tag.is-down {
+  color: var(--danger);
+}
+
+.dash-delta-tag.is-flat {
+  color: var(--muted);
+}
+
+.dash-sem-chevron {
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+  transition: transform 0.16s ease;
+}
+
+.dash-sem-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.dash-sem-body {
+  padding: 0 12px 12px;
+}
+
+.dash-compact-table th,
+.dash-compact-table td {
+  padding: 9px 10px;
+  font-size: 12.5px;
+}
+
+.num-col {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-cohort-breakdown {
+  display: grid;
+  gap: 14px;
+}
+
+.dash-cohort-list {
+  display: grid;
+  gap: 14px;
+}
+
+.dash-cohort-student {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 10px;
+}
+
+.dash-cohort-student-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dash-cohort-student-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dash-cohort-cgpa {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-no-sem-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.meeting-form {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.meeting-form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.meeting-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.meeting-tabs {
+  margin-bottom: 14px;
+}
+
+.meeting-list {
+  display: grid;
+  gap: 10px;
+}
+
+.meeting-card {
+  padding: 13px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  display: grid;
+  gap: 8px;
+}
+
+.meeting-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.meeting-card-top strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.meeting-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.meeting-status.status-requested,
+.meeting-status.status-rescheduled {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.meeting-status.status-confirmed,
+.meeting-status.status-completed {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.meeting-status.status-cancelled {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.meeting-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.meeting-card-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.meeting-agenda,
+.meeting-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.meeting-note {
+  color: var(--muted);
+}
+
+.meeting-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.meeting-reschedule-box {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.dm-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dm-schedule-link,
+.panel-header .ghost-button,
+.panel-header .primary-button,
+.risk-alert-actions .primary-button,
+.risk-alert-actions .ghost-button,
+.risk-student-actions .ghost-button,
+.risk-student-actions .secondary-button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1020px) {
+  .dash-workspace-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .meeting-form-row {
+    grid-template-columns: 1fr;
+  }
+
+  .dm-schedule-link span {
+    display: none;
+  }
+}
+

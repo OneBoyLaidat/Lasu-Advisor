@@ -5,11 +5,15 @@ import {
   computeStudentAcademicOverview,
   deriveFallbackAccessCode,
   getCurrentAcademicSession,
+  getDegreeClassification,
 } from '@/lib/academic';
 import { normalizeMatric } from '@/lib/identity';
 import type { Database } from '@/lib/database.types';
 import type {
+  AdvisingMeeting,
+  AdvisingStudentOption,
   AdvisorSummary,
+  AtRiskStudentAlert,
   ChatMessage,
   ChatThread,
   CohortAssignmentSummary,
@@ -134,6 +138,7 @@ async function resolveAssignedAdvisorForStudent(
   return {
     advisorId: adv.id,
     summary: {
+      id: adv.id,
       name: adv.full_name,
       staff_id: adv.staff_id,
       department: deptRes.data?.name ?? null,
@@ -644,31 +649,67 @@ export async function getScopedStudentIds(
   return [];
 }
 
+function formatSignedDelta(delta: number | null, suffix: string): string | null {
+  if (delta === null) return null;
+  if (delta > 0) return `↑ +${delta.toFixed(2)} ${suffix}`;
+  if (delta < 0) return `↓ ${delta.toFixed(2)} ${suffix}`;
+  return `→ 0.00 ${suffix}`;
+}
+
+function getDeltaTone(delta: number | null): 'up' | 'down' | 'flat' {
+  if (delta === null || delta === 0) return 'flat';
+  return delta > 0 ? 'up' : 'down';
+}
+
 export async function getDashboardKpis(
   ctx: AuthenticatedPortalContext
 ): Promise<KpiCard[]> {
   if (ctx.profile.role === 'student') {
     const map = await fetchCoursesForStudents(ctx.reader, [ctx.userId]);
-    const overview = map.get(ctx.userId)?.overview;
-    const cgpa = overview?.cgpa;
-    const earned = overview?.credits_earned ?? 0;
-    const required = overview?.credits_required ?? ctx.profile.required_credits ?? 120;
-    const carryovers = overview?.carryover_count ?? 0;
+    const overview =
+      map.get(ctx.userId)?.overview ??
+      computeStudentAcademicOverview([], ctx.profile.required_credits, []);
+    const cgpa = overview.cgpa;
+    const classification = getDegreeClassification(cgpa);
+    const carryovers = overview.carryover_count;
+    const cgpaDeltaText = formatSignedDelta(overview.cgpa_delta, 'vs prior semester');
+    const lastGpaDeltaText = formatSignedDelta(
+      overview.last_semester_gpa_delta,
+      'vs previous term'
+    );
 
     return [
       {
         label: 'CGPA',
-        value: cgpa !== null && cgpa !== undefined ? cgpa.toFixed(2) : '—',
-        note: '5.00 cumulative scale',
+        value: cgpa !== null ? cgpa.toFixed(2) : '—',
+        badge: classification.label,
+        delta:
+          cgpaDeltaText ??
+          (cgpa !== null ? 'Initial semester recorded' : 'Awaiting first results'),
+        deltaTone: getDeltaTone(overview.cgpa_delta),
+        note: 'Nigerian 5.00 scale',
         icon: 'award',
-        tone: 'brand',
+        tone: classification.isAtRisk ? classification.tone : 'brand',
       },
       {
-        label: 'Credits Earned / Required',
-        value: `${earned} / ${required}`,
-        note: `${Math.max(0, required - earned)} units remaining`,
-        icon: 'book',
-        tone: 'default',
+        label: 'Last Semester GPA',
+        value:
+          overview.last_semester_gpa !== null
+            ? overview.last_semester_gpa.toFixed(2)
+            : '—',
+        badge: overview.last_semester_label ? 'Latest term' : null,
+        delta:
+          lastGpaDeltaText ??
+          (overview.last_semester_gpa !== null
+            ? 'Baseline semester GPA'
+            : 'No semester logged'),
+        deltaTone: getDeltaTone(overview.last_semester_gpa_delta),
+        note: overview.last_semester_label || 'Upload a result slip to track GPA',
+        icon: 'graduation',
+        tone:
+          overview.last_semester_gpa !== null && overview.last_semester_gpa < 2.4
+            ? 'warning'
+            : 'default',
       },
       {
         label: 'Carryovers',
@@ -684,11 +725,13 @@ export async function getDashboardKpis(
     const studentIds = await getScopedStudentIds(ctx);
     const map = await fetchCoursesForStudents(ctx.reader, studentIds);
     let withCarryovers = 0;
+    let atRiskCount = 0;
     let cgpaSum = 0;
     let cgpaCount = 0;
 
     for (const entry of map.values()) {
       if (entry.overview.carryover_count > 0) withCarryovers += 1;
+      if (entry.overview.is_at_risk) atRiskCount += 1;
       if (entry.overview.cgpa !== null) {
         cgpaSum += entry.overview.cgpa;
         cgpaCount += 1;
@@ -696,6 +739,8 @@ export async function getDashboardKpis(
     }
 
     const avgCgpa = cgpaCount > 0 ? (cgpaSum / cgpaCount).toFixed(2) : '—';
+    const avgClass =
+      cgpaCount > 0 ? getDegreeClassification(cgpaSum / cgpaCount).label : null;
     return [
       {
         label: 'Assigned Students',
@@ -708,15 +753,20 @@ export async function getDashboardKpis(
         tone: 'brand',
       },
       {
-        label: 'Students with Carryovers',
-        value: withCarryovers,
-        note: 'Flagged for academic advising',
+        label: 'Students at Risk (< 2.40)',
+        value: atRiskCount,
+        badge: withCarryovers > 0 ? `${withCarryovers} with carryovers` : null,
+        note:
+          atRiskCount > 0
+            ? 'Below Second Class Lower · Advising needed'
+            : 'All graded advisees at 2:2 or above',
         icon: 'alert',
-        tone: withCarryovers > 0 ? 'warning' : 'brand',
+        tone: atRiskCount > 0 ? 'danger' : 'brand',
       },
       {
         label: 'Cohort Average CGPA',
         value: avgCgpa,
+        badge: avgClass,
         note: cgpaCount > 0 ? `Across ${cgpaCount} graded student(s)` : 'Awaiting graded results',
         icon: 'award',
         tone: 'default',
@@ -737,11 +787,11 @@ export async function getDashboardKpis(
         : Promise.resolve({ data: [] }),
     ]);
 
-    let withCarryovers = 0;
+    let atRiskCount = 0;
     let cgpaSum = 0;
     let cgpaCount = 0;
     for (const entry of map.values()) {
-      if (entry.overview.carryover_count > 0) withCarryovers += 1;
+      if (entry.overview.is_at_risk) atRiskCount += 1;
       if (entry.overview.cgpa !== null) {
         cgpaSum += entry.overview.cgpa;
         cgpaCount += 1;
@@ -758,15 +808,19 @@ export async function getDashboardKpis(
         tone: 'brand',
       },
       {
-        label: 'Students with Carryovers',
-        value: withCarryovers,
-        note: 'Requiring departmental follow-up',
+        label: 'At-Risk Students (< 2.40)',
+        value: atRiskCount,
+        note:
+          atRiskCount > 0
+            ? 'Below Second Class Lower standing'
+            : 'No students below 2.40 CGPA',
         icon: 'alert',
-        tone: withCarryovers > 0 ? 'warning' : 'brand',
+        tone: atRiskCount > 0 ? 'danger' : 'brand',
       },
       {
         label: 'Department Avg. CGPA',
         value: cgpaCount > 0 ? (cgpaSum / cgpaCount).toFixed(2) : '—',
+        badge: cgpaCount > 0 ? getDegreeClassification(cgpaSum / cgpaCount).label : null,
         note: cgpaCount > 0 ? `Across ${cgpaCount} graded student(s)` : 'Awaiting graded results',
         icon: 'graduation',
         tone: 'default',
@@ -778,11 +832,11 @@ export async function getDashboardKpis(
     const studentIds = await getScopedStudentIds(ctx);
     const map = await fetchCoursesForStudents(ctx.reader, studentIds);
 
-    let withCarryovers = 0;
+    let atRiskCount = 0;
     let cgpaSum = 0;
     let cgpaCount = 0;
     for (const entry of map.values()) {
-      if (entry.overview.carryover_count > 0) withCarryovers += 1;
+      if (entry.overview.is_at_risk) atRiskCount += 1;
       if (entry.overview.cgpa !== null) {
         cgpaSum += entry.overview.cgpa;
         cgpaCount += 1;
@@ -798,15 +852,16 @@ export async function getDashboardKpis(
         tone: 'brand',
       },
       {
-        label: 'Students with Carryovers',
-        value: withCarryovers,
-        note: 'Faculty academic risk count',
+        label: 'At-Risk Students (< 2.40)',
+        value: atRiskCount,
+        note: 'Below Second Class Lower standing',
         icon: 'alert',
-        tone: withCarryovers > 0 ? 'warning' : 'brand',
+        tone: atRiskCount > 0 ? 'danger' : 'brand',
       },
       {
         label: 'Faculty Avg. CGPA',
         value: cgpaCount > 0 ? (cgpaSum / cgpaCount).toFixed(2) : '—',
+        badge: cgpaCount > 0 ? getDegreeClassification(cgpaSum / cgpaCount).label : null,
         note: cgpaCount > 0 ? `Across ${cgpaCount} graded student(s)` : 'Awaiting graded results',
         icon: 'award',
         tone: 'default',
@@ -902,13 +957,21 @@ export async function getResultsPageData(
     .map((sp) => {
       const stats = courseMap.get(sp.user_id);
       const ov = stats?.overview;
+      const cgpa = ov?.cgpa ?? null;
+      const classification = getDegreeClassification(cgpa);
       return {
+        user_id: sp.user_id,
         matric_no: sp.matric_no,
         full_name: nameMap.get(sp.user_id) || 'LASU Student',
         programme: sp.programme,
         level: sp.level,
         admission_session: sp.admission_session,
-        cgpa: ov?.cgpa ?? null,
+        cgpa,
+        cgpa_delta: ov?.cgpa_delta ?? null,
+        cgpa_trend: ov?.cgpa_trend ?? 'none',
+        degree_class: ov?.degree_class ?? classification.label,
+        is_at_risk: ov?.is_at_risk ?? false,
+        last_semester_gpa: ov?.last_semester_gpa ?? null,
         credits_earned: ov?.credits_earned ?? 0,
         credits_required: ov?.credits_required ?? sp.required_credits ?? 120,
         courses_passed: ov?.courses_passed ?? 0,
@@ -920,6 +983,175 @@ export async function getResultsPageData(
     .sort((a, b) => a.matric_no.localeCompare(b.matric_no));
 
   return { studentOverview: null, cohortResults };
+}
+
+export async function resolveAdvisorIdForStudent(
+  ctx: AuthenticatedPortalContext,
+  studentId: string
+): Promise<string | null> {
+  const [{ data: sp }, { data: prof }] = await Promise.all([
+    ctx.reader
+      .from('student_profiles')
+      .select('programme, admission_session, level, assigned_advisor_id')
+      .eq('user_id', studentId)
+      .maybeSingle()
+      .then((res) => (res.error ? { data: null } : res)),
+    ctx.reader
+      .from('profiles')
+      .select('department_id')
+      .eq('id', studentId)
+      .maybeSingle(),
+  ]);
+
+  if (!sp) return null;
+  const resolved = await resolveAssignedAdvisorForStudent(
+    ctx.reader,
+    studentId,
+    prof?.department_id ?? ctx.departmentId,
+    sp.programme,
+    sp.admission_session,
+    sp.level,
+    sp.assigned_advisor_id
+  );
+  return resolved.advisorId;
+}
+
+export async function getAdvisingMeetings(
+  ctx: AuthenticatedPortalContext
+): Promise<AdvisingMeeting[]> {
+  const query =
+    ctx.profile.role === 'student'
+      ? ctx.reader
+          .from('advising_meetings')
+          .select('*')
+          .eq('student_id', ctx.userId)
+      : ctx.profile.role === 'lecturer'
+        ? ctx.reader
+            .from('advising_meetings')
+            .select('*')
+            .eq('advisor_id', ctx.userId)
+        : ctx.reader
+            .from('advising_meetings')
+            .select('*')
+            .limit(40);
+
+  const { data: rows, error } = await query.order('scheduled_for', {
+    ascending: true,
+  });
+
+  if (error || !rows || rows.length === 0) {
+    return [];
+  }
+
+  let scopedRows = rows;
+  if (ctx.profile.role === 'hod' || ctx.profile.role === 'dean') {
+    const allowedIds = new Set(await getScopedStudentIds(ctx));
+    scopedRows = rows.filter(
+      (r) => allowedIds.has(r.student_id) || r.advisor_id === ctx.userId
+    );
+  }
+
+  const userIds = Array.from(
+    new Set(scopedRows.flatMap((r) => [r.student_id, r.advisor_id]))
+  );
+  const studentIds = Array.from(new Set(scopedRows.map((r) => r.student_id)));
+
+  const [{ data: profiles }, { data: studentProfiles }] = await Promise.all([
+    userIds.length > 0
+      ? ctx.reader
+          .from('profiles')
+          .select('id, full_name, staff_id')
+          .in('id', userIds)
+      : Promise.resolve({ data: [] }),
+    studentIds.length > 0
+      ? ctx.reader
+          .from('student_profiles')
+          .select('user_id, matric_no')
+          .in('user_id', studentIds)
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  const profileMap = new Map((profiles ?? []).map((p) => [p.id, p]));
+  const matricMap = new Map(
+    (studentProfiles ?? []).map((sp) => [sp.user_id, sp.matric_no])
+  );
+
+  return scopedRows.map((m) => ({
+    id: m.id,
+    student_id: m.student_id,
+    advisor_id: m.advisor_id,
+    requested_by: m.requested_by,
+    title: m.title,
+    agenda: m.agenda,
+    meeting_mode: m.meeting_mode,
+    location_or_link: m.location_or_link,
+    scheduled_for: m.scheduled_for,
+    duration_minutes: m.duration_minutes,
+    status: m.status,
+    response_note: m.response_note,
+    created_at: m.created_at,
+    updated_at: m.updated_at,
+    student_name: profileMap.get(m.student_id)?.full_name ?? 'Student',
+    student_matric: matricMap.get(m.student_id) ?? null,
+    advisor_name: profileMap.get(m.advisor_id)?.full_name ?? 'Level Advisor',
+    advisor_staff_id: profileMap.get(m.advisor_id)?.staff_id ?? null,
+    is_requester: m.requested_by === ctx.userId,
+  }));
+}
+
+export async function getDashboardOverviewData(
+  ctx: AuthenticatedPortalContext
+): Promise<{
+  kpis: KpiCard[];
+  studentOverview: StudentAcademicOverview | null;
+  atRiskStudents: AtRiskStudentAlert[];
+  cohortResults: CohortStudentResultSummary[];
+  meetings: AdvisingMeeting[];
+  advisingStudents: AdvisingStudentOption[];
+}> {
+  const [kpis, resultsData, meetings] = await Promise.all([
+    getDashboardKpis(ctx),
+    getResultsPageData(ctx),
+    getAdvisingMeetings(ctx),
+  ]);
+
+  const atRiskStudents: AtRiskStudentAlert[] = resultsData.cohortResults
+    .filter((s): s is CohortStudentResultSummary & { cgpa: number } =>
+      s.is_at_risk && s.cgpa !== null
+    )
+    .map((s) => ({
+      user_id: s.user_id,
+      full_name: s.full_name,
+      matric_no: s.matric_no,
+      programme: s.programme,
+      level: s.level,
+      cgpa: s.cgpa,
+      cgpa_delta: s.cgpa_delta,
+      degree_class: s.degree_class,
+      carryovers: s.carryovers,
+      last_semester_gpa: s.last_semester_gpa,
+    }))
+    .sort((a, b) => a.cgpa - b.cgpa);
+
+  const advisingStudents: AdvisingStudentOption[] = resultsData.cohortResults.map(
+    (s) => ({
+      user_id: s.user_id,
+      full_name: s.full_name,
+      matric_no: s.matric_no,
+      level: s.level,
+      cgpa: s.cgpa,
+      is_at_risk: s.is_at_risk,
+    })
+  );
+
+  return {
+    kpis,
+    studentOverview: resultsData.studentOverview,
+    atRiskStudents,
+    cohortResults: resultsData.cohortResults,
+    meetings,
+    advisingStudents,
+  };
 }
 
 export async function ensureActiveStudentAdvisorChat(
@@ -1177,6 +1409,7 @@ export async function getMessagesThreads(
         updated_at: last?.created_at || c.updated_at,
         unread_count: unreadByChat.get(c.id) ?? 0,
         partner: {
+          user_id: partnerId,
           name: p.full_name,
           role: p.role,
           role_label: roleDisplayLabel(p.role),

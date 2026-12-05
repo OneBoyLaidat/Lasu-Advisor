@@ -50,13 +50,29 @@ type ChatRow = {
 type NotificationRow = {
   id: string;
   user_id: string;
-  kind: 'advisor_reassigned' | 'message' | 'result' | 'system';
+  kind: 'advisor_reassigned' | 'message' | 'result' | 'meeting' | 'system';
   title: string;
   body: string;
   href: string | null;
   read_at: string | null;
   metadata: Json;
   created_at: string;
+};
+type AdvisingMeetingRow = {
+  id: string;
+  student_id: string;
+  advisor_id: string;
+  requested_by: string;
+  title: string;
+  agenda: string | null;
+  meeting_mode: 'in_person' | 'virtual';
+  location_or_link: string | null;
+  scheduled_for: string;
+  duration_minutes: number;
+  status: 'requested' | 'confirmed' | 'rescheduled' | 'completed' | 'cancelled';
+  response_note: string | null;
+  created_at: string;
+  updated_at: string;
 };
 type ResultSubmissionRow = {
   id: string;
@@ -118,6 +134,20 @@ export type Database = {
           id?: string;
           read_at?: string | null;
           created_at?: string;
+        }
+      >;
+      advising_meetings: Table<
+        AdvisingMeetingRow,
+        Omit<
+          AdvisingMeetingRow,
+          'id' | 'created_at' | 'updated_at' | 'response_note' | 'location_or_link' | 'agenda'
+        > & {
+          id?: string;
+          agenda?: string | null;
+          location_or_link?: string | null;
+          response_note?: string | null;
+          created_at?: string;
+          updated_at?: string;
         }
       >;
       messages: Table<
