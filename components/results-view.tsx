@@ -5,6 +5,7 @@ import type {
   CohortStudentResultSummary,
   Profile,
   ResultCourseRow,
+  ResultScanLog,
   SemesterBreakdown,
   StudentAcademicOverview,
 } from '@/lib/types';
@@ -89,14 +90,17 @@ export function ResultsView({
   profile,
   initialOverview,
   initialCohortResults,
+  initialScans = [],
 }: {
   profile: Profile;
   initialOverview: StudentAcademicOverview | null;
   initialCohortResults: CohortStudentResultSummary[];
+  initialScans?: ResultScanLog[];
 }) {
   const [overview, setOverview] = useState<StudentAcademicOverview | null>(
     initialOverview
   );
+  const [recentScans, setRecentScans] = useState<ResultScanLog[]>(initialScans);
   const [search, setSearch] = useState('');
   const [expandedMatric, setExpandedMatric] = useState<string | null>(
     initialCohortResults[0]?.matric_no ?? null
@@ -125,8 +129,8 @@ export function ResultsView({
             </span>
             <h1 className="dash-title">Academic results</h1>
             <p className="dash-subtitle">
-              Courses passed, carryovers, per-semester GPA breakdowns, and OCR
-              result slip verification.
+              Courses passed, carryovers, per-semester GPA breakdowns, and PDF
+              result slip validation.
             </p>
           </div>
         </header>
@@ -190,7 +194,84 @@ export function ResultsView({
           <OcrUploader
             matricNo={profile.matric_no ?? ''}
             onSubmitted={(updated) => setOverview(updated)}
+            onScansUpdated={(scans) => setRecentScans(scans)}
           />
+
+          {recentScans.length > 0 ? (
+            <section className="card panel" aria-labelledby="scan-history-heading">
+              <div className="panel-header">
+                <div className="panel-title-wrap">
+                  <div className="panel-icon">
+                    <Icon name="shield" size={18} />
+                  </div>
+                  <div>
+                    <h2 className="panel-title" id="scan-history-heading">
+                      PDF scan &amp; validation log
+                    </h2>
+                    <p className="panel-copy">
+                      Audit trail of uploaded PDF slips, matriculation checks,
+                      detected faults, and advisor notifications.
+                    </p>
+                  </div>
+                </div>
+                <span className="badge-chip">{recentScans.length} scan(s)</span>
+              </div>
+
+              <div className="results-table-wrap">
+                <table className="results-table dash-compact-table">
+                  <thead>
+                    <tr>
+                      <th>Document</th>
+                      <th>Extracted Matric</th>
+                      <th>Status</th>
+                      <th className="num-col">GPA</th>
+                      <th>Validation Flags</th>
+                      <th>Alerts Sent</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentScans.map((scan) => (
+                      <tr key={scan.id}>
+                        <td>
+                          <strong>{scan.document_name}</strong>
+                          <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                            {new Date(scan.created_at).toLocaleString()}
+                          </div>
+                        </td>
+                        <td className="mono">{scan.extracted_matric_no || '—'}</td>
+                        <td>
+                          <span
+                            className={`status-pill ${
+                              scan.validation_status === 'verified'
+                                ? 'is-passed'
+                                : 'is-carryover'
+                            }`}
+                          >
+                            {scan.validation_status.replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td className="mono num-col">
+                          {scan.computed_gpa !== null
+                            ? scan.computed_gpa.toFixed(2)
+                            : '—'}
+                        </td>
+                        <td style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                          {scan.anomalies.length > 0
+                            ? scan.anomalies.join(' · ')
+                            : 'No anomalies'}
+                        </td>
+                        <td>
+                          {scan.notifications_dispatched
+                            ? 'Student + Advisor'
+                            : 'None'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
 
           {ov && ov.carryover_courses.length > 0 ? (
             <section className="card panel" aria-labelledby="carryovers-heading">
@@ -249,7 +330,7 @@ export function ResultsView({
     );
   }
 
-  // Staff view (Level Advisor, HOD, Dean, Admin)
+  // Staff view (Level Advisor, HOD, Dean)
   const totalPassed = initialCohortResults.reduce(
     (sum, s) => sum + s.courses_passed,
     0

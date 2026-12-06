@@ -1,10 +1,12 @@
 import type {
   DegreeClassification,
   ResultCourseRow,
+  ResultScanFault,
   SemesterBreakdown,
   StudentAcademicOverview,
   TrendDirection,
 } from './types';
+import { normalizeMatric } from './identity';
 
 export type EntryMode = 'utme' | 'direct_entry';
 
@@ -481,4 +483,198 @@ export function computeStudentAcademicOverview(
     submissions,
   };
 }
+
+export function extractMatricNumber(ocrText: string): string {
+  const labeled = ocrText.match(
+    /(?:MATRICULATION\s+NUMBER|MATRIC\s*(?:NO\.?|NUMBER)?)\s*[:\-#]?\s*([A-Z0-9][A-Z0-9/\-\s]{4,24})/i
+  );
+  if (labeled?.[1]) {
+    const candidate = normalizeMatric(labeled[1].split(/\r?\n/)[0] || '');
+    if (candidate && candidate !== 'N/A' && candidate !== 'NA') {
+      return candidate;
+    }
+  }
+
+  const numericNine = ocrText.match(/\b(\d{9,12})\b/);
+  if (numericNine?.[1]) {
+    return normalizeMatric(numericNine[1]);
+  }
+
+  const slashCode = ocrText.match(/\b([A-Z]{2,5}\/\d{2,4}\/[A-Z0-9]{2,8}(?:\/\d{2,6})?)\b/i);
+  if (slashCode?.[1]) {
+    return normalizeMatric(slashCode[1]);
+  }
+
+  return '';
+}
+
+export function evaluateResultScanAnomalies(params: {
+  ocrText: string;
+  expectedMatric: string;
+  courses: ParsedOcrCourse[];
+  overallCgpa?: number | null;
+}): {
+  extractedMatric: string;
+  matricMatched: boolean;
+  computedGpa: number | null;
+  faults: ResultScanFault[];
+  anomalies: string[];
+  validationStatus: 'verified' | 'matric_mismatch' | 'fault_detected' | 'invalid';
+  hasAcademicFault: boolean;
+} {
+  const expected = normalizeMatric(params.expectedMatric || '');
+  const extractedMatric = extractMatricNumber(params.ocrText || '');
+  const compactText = normalizeMatric(params.ocrText || '');
+  const matricMatched = Boolean(expected) && compactText.includes(expected);
+
+  const faults: ResultScanFault[] = [];
+
+  if (!matricMatched) {
+    faults.push({
+      code: 'MATRIC_MISMATCH',
+      severity: 'danger',
+      message: extractedMatric
+        ? `Matriculation mismatch: document shows ${extractedMatric}, expected ${expected || 'registered matric number'}.`
+        : `Matriculation number (${expected || 'missing'}) was not detected in the uploaded PDF.`,
+    });
+  }
+
+  if (/withheld|pending\s+clearance|cancelled\s+result/i.test(params.ocrText || '')) {
+    faults.push({
+      code: 'WITHHELD_NOTICE',
+      severity: 'warning',
+      message: 'Document contains a withheld or pending clearance notice.',
+    });
+  }
+
+  const validCourses = params.courses.filter(
+    (c) => Number.isFinite(c.units) && c.units >= 1 && c.units <= 12
+  );
+  const invalidUnitCourses = params.courses.filter(
+    (c) => !Number.isFinite(c.units) || c.units < 1 || c.units > 12
+  );
+
+  if (params.courses.length === 0) {
+    faults.push({
+      code: 'NO_COURSES_DETECTED',
+      severity: 'warning',
+      message: 'No graded course rows could be extracted from the uploaded PDF.',
+    });
+  }
+
+  if (invalidUnitCourses.length > 0) {
+    faults.push({
+      code: 'INVALID_UNITS',
+      severity: 'warning',
+      message: `${invalidUnitCourses.length} course row(s) have missing or invalid credit units.`,
+    });
+  }
+
+  const carryoverCourses = validCourses.filter(
+    (c) => c.grade === 'F' || c.score < 40 || !c.passed
+  );
+  if (carryoverCourses.length > 0) {
+    const codes = carryoverCourses.map((c) => c.course_code).join(', ');
+    faults.push({
+      code: 'CARRYOVER_COURSE',
+      severity: 'danger',
+      message: `${carryoverCourses.length} failed/carryover course${
+        carryoverCourses.length === 1 ? '' : 's'
+      } detected (${codes}).`,
+    });
+  }
+
+  let totalUnits = 0;
+  let totalPoints = 0;
+  for (const c of validCourses) {
+    totalUnits += c.units;
+    totalPoints += c.units * c.grade_point;
+  }
+  const computedGpa =
+    totalUnits > 0 ? Number((totalPoints / totalUnits).toFixed(2)) : null;
+
+  if (computedGpa !== null && computedGpa < AT_RISK_CGPA_CUTOFF) {
+    faults.push({
+      code: 'LOW_GPA',
+      severity: 'danger',
+      message: `Semester GPA (${computedGpa.toFixed(2)}) is below the 2.40 Second Class Lower threshold.`,
+    });
+  }
+
+  if (
+    params.overallCgpa !== undefined &&
+    params.overallCgpa !== null &&
+    params.overallCgpa < AT_RISK_CGPA_CUTOFF
+  ) {
+    faults.push({
+      code: 'LOW_CGPA',
+      severity: 'danger',
+      message: `Cumulative CGPA (${params.overallCgpa.toFixed(2)}) is below the 2.40 Second Class Lower threshold (At Risk).`,
+    });
+  }
+
+  const anomalies = faults.map((f) => f.message);
+  const hasAcademicFault = faults.some(
+    (f) =>
+      f.code === 'CARRYOVER_COURSE' ||
+      f.code === 'LOW_GPA' ||
+      f.code === 'LOW_CGPA' ||
+      f.code === 'WITHHELD_NOTICE'
+  );
+
+  let validationStatus: 'verified' | 'matric_mismatch' | 'fault_detected' | 'invalid' =
+    'verified';
+  if (!matricMatched) {
+    validationStatus = 'matric_mismatch';
+  } else if (params.courses.length === 0) {
+    validationStatus = 'invalid';
+  } else if (faults.length > 0) {
+    validationStatus = 'fault_detected';
+  }
+
+  return {
+    extractedMatric,
+    matricMatched,
+    computedGpa,
+    faults,
+    anomalies,
+    validationStatus,
+    hasAcademicFault,
+  };
+}
+
+export function buildMinimalPdfTextLines(params: {
+  matricNo: string;
+  session: string;
+  semester: 1 | 2;
+  rows: Array<{
+    code: string;
+    title: string;
+    units: number;
+    ca: number;
+    exam: number;
+    total: number;
+  }>;
+}): string[] {
+  const semLabel = params.semester === 2 ? 'SECOND SEMESTER' : 'FIRST SEMESTER';
+  const lines = [
+    'LAGOS STATE UNIVERSITY',
+    'STATEMENT OF ACADEMIC RESULTS',
+    `MATRICULATION NUMBER: ${params.matricNo}`,
+    `${params.session} - ${semLabel}`,
+    'COURSE CODE   COURSE TITLE   UNIT   CA   EXAM   TOTAL   GRADE   GP',
+  ];
+
+  for (const row of params.rows) {
+    const graded = calculateGradeFromScore(row.total);
+    lines.push(
+      `${row.code}  ${row.title}  ${row.units}  ${row.ca.toFixed(1)}  ${row.exam.toFixed(
+        1
+      )}  ${row.total.toFixed(1)}  ${graded.grade}  ${graded.gradePoint.toFixed(2)}`
+    );
+  }
+
+  return lines;
+}
+
 

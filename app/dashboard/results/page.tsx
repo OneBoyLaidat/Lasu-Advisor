@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import {
   getAuthenticatedPortalContext,
   getResultsPageData,
+  getStudentResultScans,
 } from '@/lib/portal/server';
 import { ResultsView } from '@/components/results-view';
 
@@ -19,12 +20,19 @@ export default async function ResultsPage() {
     redirect('/dashboard/staff');
   }
 
-  const data = await getResultsPageData(ctx);
+  const [data, recentScans] = await Promise.all([
+    getResultsPageData(ctx),
+    ctx.profile.role === 'student'
+      ? getStudentResultScans(ctx, ctx.userId)
+      : Promise.resolve([]),
+  ]);
+
   return (
     <ResultsView
       profile={ctx.profile}
       initialOverview={data.studentOverview}
       initialCohortResults={data.cohortResults}
+      initialScans={recentScans}
     />
   );
 }

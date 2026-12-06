@@ -3234,3 +3234,195 @@ textarea:focus {
     background-position: -200% 0;
   }
 }
+
+/* ==========================================================================
+   Admin Console, Dean Oversight, Modals, Bulk Scheduler & Scan Fault Alerts
+   ========================================================================== */
+
+.admin-console-stack {
+  display: grid;
+  gap: 20px;
+}
+
+.admin-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.dean-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.dean-risk-trigger {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dean-risk-trigger:hover {
+  border-color: var(--danger);
+  transform: translateY(-1px);
+}
+
+.dean-risk-skeleton {
+  display: grid;
+  gap: 10px;
+}
+
+.admin-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.admin-action-copy {
+  display: grid;
+  gap: 3px;
+}
+
+.admin-action-copy strong {
+  font-family: var(--font-display), 'Plus Jakarta Sans', sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.admin-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hierarchy-section {
+  display: grid;
+  gap: 14px;
+}
+
+.hierarchy-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hierarchy-inline-form input,
+.hierarchy-inline-form select {
+  flex: 1;
+  min-width: 160px;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(7, 17, 12, 0.56);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 620px;
+  padding: 24px;
+  box-shadow: var(--shadow-lg);
+}
+
+.modal-card-wide {
+  max-width: 920px;
+}
+
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.scheduler-mode-toggle {
+  margin-bottom: 2px;
+}
+
+.scan-fault-list {
+  margin-top: 14px;
+  display: grid;
+  gap: 8px;
+}
+
+.scan-fault-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.scan-fault-item svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.scan-fault-item > div {
+  display: grid;
+  gap: 2px;
+}
+
+.scan-fault-item.is-danger {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  color: var(--danger);
+}
+
+.scan-fault-item.is-warning {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+  color: var(--warning);
+}
+
+.scan-fault-item.is-info {
+  background: var(--brand-soft);
+  border-color: color-mix(in srgb, var(--brand) 30%, transparent);
+  color: var(--brand);
+}
+
+@media (max-width: 1120px) {
+  .admin-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 980px) {
+  .dean-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .admin-kpi-grid,
+  .dean-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .hierarchy-inline-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .modal-card {
+    padding: 18px 16px;
+  }
+}
+

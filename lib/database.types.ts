@@ -70,8 +70,33 @@ type AdvisingMeetingRow = {
   duration_minutes: number;
   status: 'requested' | 'confirmed' | 'rescheduled' | 'completed' | 'cancelled';
   response_note: string | null;
+  target_type?: 'individual' | 'department';
+  department_id?: string | null;
+  target_level?: number | null;
+  batch_id?: string | null;
   created_at: string;
   updated_at: string;
+};
+type DepartmentClassRow = {
+  id: string;
+  department_id: string;
+  level: number;
+  is_active: boolean;
+  created_at: string;
+};
+type ResultScanRow = {
+  id: string;
+  student_id: string;
+  submission_id: string | null;
+  document_name: string;
+  extracted_matric_no: string;
+  matric_matched: boolean;
+  validation_status: 'verified' | 'matric_mismatch' | 'fault_detected' | 'invalid';
+  computed_gpa: number | null;
+  fault_flags: Json;
+  anomalies: string[];
+  notifications_dispatched: boolean;
+  created_at: string;
 };
 type ResultSubmissionRow = {
   id: string;
@@ -108,7 +133,18 @@ export type Database = {
         ProfileRow,
         Omit<ProfileRow, 'created_at' | 'updated_at'> & { created_at?: string; updated_at?: string }
       >;
-      departments: Table<DepartmentRow>;
+      departments: Table<
+        DepartmentRow,
+        Omit<DepartmentRow, 'id' | 'created_at'> & { id?: string; created_at?: string }
+      >;
+      department_classes: Table<
+        DepartmentClassRow,
+        Omit<DepartmentClassRow, 'id' | 'created_at' | 'is_active'> & {
+          id?: string;
+          is_active?: boolean;
+          created_at?: string;
+        }
+      >;
       adviser_assignments: Table<
         AdviserAssignmentRow,
         Omit<AdviserAssignmentRow, 'id' | 'starts_at' | 'ends_at'> & {
@@ -139,7 +175,12 @@ export type Database = {
         AdvisingMeetingRow,
         Omit<
           AdvisingMeetingRow,
-          'id' | 'created_at' | 'updated_at' | 'response_note' | 'location_or_link' | 'agenda'
+          | 'id'
+          | 'created_at'
+          | 'updated_at'
+          | 'response_note'
+          | 'location_or_link'
+          | 'agenda'
         > & {
           id?: string;
           agenda?: string | null;
@@ -168,6 +209,10 @@ export type Database = {
           created_at?: string;
           read_at?: string | null;
         }
+      >;
+      result_scans: Table<
+        ResultScanRow,
+        Omit<ResultScanRow, 'id' | 'created_at'> & { id?: string; created_at?: string }
       >;
       result_submissions: Table<
         ResultSubmissionRow,
@@ -218,7 +263,10 @@ export type Database = {
           id?: string;
         }
       >;
-      faculties: Table<{ id: string; name: string; created_at: string }>;
+      faculties: Table<
+        { id: string; name: string; created_at: string },
+        { id?: string; name: string; created_at?: string }
+      >;
       academic_terms: Table<
         { id: string; session: string; semester: number; is_active: boolean },
         { id?: string; session: string; semester: number; is_active?: boolean }

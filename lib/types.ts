@@ -223,6 +223,12 @@ export type AdvisingMeeting = {
   duration_minutes: number;
   status: MeetingStatus;
   response_note: string | null;
+  target_type?: 'individual' | 'department';
+  department_id?: string | null;
+  department_name?: string | null;
+  target_level?: number | null;
+  batch_id?: string | null;
+  recipient_count?: number;
   created_at: string;
   updated_at: string;
   student_name: string;
@@ -239,6 +245,17 @@ export type AdvisingStudentOption = {
   level: number;
   cgpa: number | null;
   is_at_risk: boolean;
+  department_id?: string | null;
+  department_name?: string | null;
+};
+
+export type ScopedDepartmentOption = {
+  id: string;
+  name: string;
+  code: string;
+  faculty_id: string;
+  levels: number[];
+  student_count: number;
 };
 
 export type CohortLevelRow = {
@@ -273,16 +290,108 @@ export type DepartmentOption = {
   faculty_id: string;
 };
 
+export type DepartmentClassOption = {
+  id: string;
+  department_id: string;
+  department_name: string;
+  department_code: string;
+  faculty_id: string;
+  faculty_name: string;
+  level: number;
+  is_active: boolean;
+  assigned_advisor_id: string | null;
+  assigned_advisor_name: string | null;
+  student_count: number;
+};
+
+export type StaffPositionFilter =
+  | 'level_advisor'
+  | 'unassigned_lecturer'
+  | 'hod'
+  | 'dean'
+  | 'admin';
+
 export type StaffMemberRecord = {
   id: string;
   full_name: string;
   email: string;
   staff_id: string;
   role: Exclude<Role, 'student'>;
+  advisor_position: StaffPositionFilter;
   department_id: string | null;
   department_name: string | null;
   faculty_id: string | null;
   faculty_name: string | null;
+  assigned_levels: number[];
+  assigned_class_label: string;
+  created_at: string;
+};
+
+export type AdminStatsSummary = {
+  students: number;
+  staff: number;
+  deans: number;
+  level_advisors: number;
+  unassigned_lecturers: number;
+  hods: number;
+  admins: number;
+  faculties: number;
+  departments: number;
+  classes: number;
+};
+
+export type DeanDashboardSummary = {
+  faculty_id: string | null;
+  faculty_name: string | null;
+  department_count: number;
+  total_level_advisors: number;
+  assigned_classes: number;
+  unassigned_classes: number;
+  unassigned_lecturers: number;
+  departments_without_advisor: number;
+  departments_at_risk: number;
+  total_students: number;
+};
+
+export type DeanDepartmentRiskRow = {
+  department_id: string;
+  department_name: string;
+  department_code: string;
+  student_count: number;
+  graded_count: number;
+  avg_cgpa: number | null;
+  at_risk_count: number;
+  carryover_total: number;
+  lowest_cgpa: number | null;
+  unassigned_levels: number[];
+  risk_reasons: string[];
+};
+
+export type ResultScanFaultCode =
+  | 'MATRIC_MISMATCH'
+  | 'LOW_GPA'
+  | 'LOW_CGPA'
+  | 'CARRYOVER_COURSE'
+  | 'WITHHELD_NOTICE'
+  | 'INVALID_UNITS'
+  | 'NO_COURSES_DETECTED';
+
+export type ResultScanFault = {
+  code: ResultScanFaultCode;
+  severity: 'warning' | 'danger';
+  message: string;
+};
+
+export type ResultScanLog = {
+  id: string;
+  document_name: string;
+  extracted_matric_no: string;
+  matric_matched: boolean;
+  validation_status: 'verified' | 'matric_mismatch' | 'fault_detected' | 'invalid';
+  computed_gpa: number | null;
+  faults: ResultScanFault[];
+  anomalies: string[];
+  notifications_dispatched: boolean;
   created_at: string;
 };
 

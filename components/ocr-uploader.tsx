@@ -1,17 +1,22 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { createWorker } from 'tesseract.js';
 import {
   calculateGradeFromScore,
   detectSessionAndSemester,
+  evaluateResultScanAnomalies,
   getAcademicSessions,
   getCurrentAcademicSession,
   parseOcrCourses,
   type ParsedOcrCourse,
 } from '@/lib/academic';
 import { normalizeMatric } from '@/lib/identity';
-import type { StudentAcademicOverview } from '@/lib/types';
+import type {
+  ResultScanFault,
+  ResultScanLog,
+  StudentAcademicOverview,
+} from '@/lib/types';
 import { Icon } from './icons';
 
 const BASE_SESSIONS = getAcademicSessions();
@@ -38,7 +43,11 @@ function groupPdfPageText(items: unknown[]): string {
   const rows = new Map<number, Array<{ x: number; str: string }>>();
   for (const raw of items) {
     const item = raw as Partial<TextItemLike>;
-    if (typeof item.str !== 'string' || !item.str.trim() || !Array.isArray(item.transform)) {
+    if (
+      typeof item.str !== 'string' ||
+      !item.str.trim() ||
+      !Array.isArray(item.transform)
+    ) {
       continue;
     }
     const y = Math.round((item.transform[5] ?? 0) / 3) * 3;
@@ -62,9 +71,11 @@ function groupPdfPageText(items: unknown[]): string {
 export function OcrUploader({
   matricNo,
   onSubmitted,
+  onScansUpdated,
 }: {
   matricNo: string;
   onSubmitted?: (overview: StudentAcademicOverview) => void;
+  onScansUpdated?: (scans: ResultScanLog[]) => void;
 }) {
   const [file, setFile] = useState<File | undefined>();
   const [text, setText] = useState('');
@@ -75,17 +86,26 @@ export function OcrUploader({
   const [scanMeta, setScanMeta] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState<'idle' | 'scanning' | 'submitting'>('idle');
+  const [serverFaults, setServerFaults] = useState<ResultScanFault[] | null>(null);
+  const [notifiedServer, setNotifiedServer] = useState(false);
   const [status, setStatus] = useState<{
     type: 'success' | 'error' | 'warning';
     text: string;
   } | null>(null);
 
   const normalizedTarget = matricNo ? normalizeMatric(matricNo) : '';
-  const hasMatch =
-    Boolean(normalizedTarget) &&
-    Boolean(text) &&
-    normalizeMatric(text).includes(normalizedTarget);
 
+  const liveEval = useMemo(() => {
+    if (!text.trim()) return null;
+    return evaluateResultScanAnomalies({
+      ocrText: text,
+      expectedMatric: normalizedTarget,
+      courses: parsedRows,
+    });
+  }, [text, normalizedTarget, parsedRows]);
+
+  const hasMatch = liveEval?.matricMatched ?? false;
+  const activeFaults = serverFaults ?? liveEval?.faults ?? [];
   const currentStep = text ? 3 : file ? 2 : 1;
 
   function applyDetectedTerm(extracted: string) {
@@ -107,18 +127,29 @@ export function OcrUploader({
     setText('');
     setParsedRows([]);
     setScanMeta(null);
+    setServerFaults(null);
+    setNotifiedServer(false);
     setStatus(null);
   }
 
   function handleOcrTextChange(nextText: string) {
     setText(nextText);
     setParsedRows(parseOcrCourses(nextText));
+    setServerFaults(null);
+    setNotifiedServer(false);
   }
 
   function updateRow(
     idx: number,
-    patch: Partial<{ course_code: string; course_title: string; units: number; score: number }>
+    patch: Partial<{
+      course_code: string;
+      course_title: string;
+      units: number;
+      score: number;
+    }>
   ) {
+    setServerFaults(null);
+    setNotifiedServer(false);
     setParsedRows((prev) =>
       prev.map((row, i) => {
         if (i !== idx) return row;
@@ -140,6 +171,7 @@ export function OcrUploader({
 
   function addManualRow() {
     const graded = calculateGradeFromScore(70);
+    setServerFaults(null);
     setParsedRows((prev) => [
       ...prev,
       {
@@ -155,6 +187,7 @@ export function OcrUploader({
   }
 
   function removeRow(idx: number) {
+    setServerFaults(null);
     setParsedRows((prev) => prev.filter((_, i) => i !== idx));
   }
 
@@ -170,7 +203,6 @@ export function OcrUploader({
     const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer) }).promise;
     const pageCount = doc.numPages;
 
-    // 1. Fast vector-text pass (for digitally generated PDFs)
     const embeddedPages: string[] = [];
     for (let p = 1; p <= pageCount; p += 1) {
       const page = await doc.getPage(p);
@@ -183,7 +215,9 @@ export function OcrUploader({
     if (
       compactLen >= 60 &&
       (parseOcrCourses(combinedEmbedded).length > 0 ||
-        /LAGOS\s+STATE\s+UNIVERSITY|MATRICULATION|COURSE\s+CODE/i.test(combinedEmbedded))
+        /LAGOS\s+STATE\s+UNIVERSITY|MATRICULATION|COURSE\s+CODE/i.test(
+          combinedEmbedded
+        ))
     ) {
       return {
         extractedText: combinedEmbedded,
@@ -192,7 +226,6 @@ export function OcrUploader({
       };
     }
 
-    // 2. Scanned / rasterized PDF fallback: render each page to canvas and run Tesseract OCR
     const worker = await createWorker('eng');
     const ocrPages: string[] = [];
     try {
@@ -235,6 +268,8 @@ export function OcrUploader({
     if (!file || busy !== 'idle') return;
     setBusy('scanning');
     setScanMeta(null);
+    setServerFaults(null);
+    setNotifiedServer(false);
 
     try {
       let extractedText = '';
@@ -247,7 +282,9 @@ export function OcrUploader({
         extractedText = pdfResult.extractedText;
         setScanMeta(
           `PDF · ${pdfResult.pageCount} page${pdfResult.pageCount === 1 ? '' : 's'} · ${
-            pdfResult.mode === 'pdf-text' ? 'Direct PDF text extraction' : 'Page-rendered OCR'
+            pdfResult.mode === 'pdf-text'
+              ? 'Direct PDF text extraction'
+              : 'Page-rendered OCR'
           }`
         );
       } else {
@@ -270,26 +307,37 @@ export function OcrUploader({
       setParsedRows(courses);
       applyDetectedTerm(extractedText);
 
-      const matched =
-        Boolean(normalizedTarget) &&
-        normalizeMatric(extractedText).includes(normalizedTarget);
+      const preview = evaluateResultScanAnomalies({
+        ocrText: extractedText,
+        expectedMatric: normalizedTarget,
+        courses,
+      });
 
-      if (matched) {
-        setStatus({
-          type: 'success',
-          text: `Matriculation number ${normalizedTarget} verified (${courses.length} course row${
-            courses.length === 1 ? '' : 's'
-          } detected). Review the table below and submit.`,
-        });
-      } else {
+      if (!preview.matricMatched) {
         const hasNaMatric = /MATRICULATION\s+NUMBER\s*[:\s]*N\s*\/\s*A/i.test(
           extractedText
         );
         setStatus({
           type: 'error',
           text: hasNaMatric
-            ? `This document shows "Matriculation Number: N/A" instead of your registered matriculation number (${normalizedTarget}). Only slips bearing your matriculation number can be submitted.`
-            : `No matching matriculation number (${normalizedTarget || 'missing'}) was detected in this document; it cannot be submitted.`,
+            ? `Matriculation Number shows "N/A" instead of ${normalizedTarget}. Submit below to log the mismatch and notify your Level Advisor, or upload your correct slip.`
+            : `${preview.anomalies[0] || `No matching matriculation number (${normalizedTarget}) found.`}`,
+        });
+      } else if (preview.faults.length > 0) {
+        setStatus({
+          type: 'warning',
+          text: `Matriculation number ${normalizedTarget} verified (${courses.length} course row${
+            courses.length === 1 ? '' : 's'
+          } detected), with ${preview.faults.length} academic fault flag${
+            preview.faults.length === 1 ? '' : 's'
+          } ready to alert your advisor upon submission.`,
+        });
+      } else {
+        setStatus({
+          type: 'success',
+          text: `Matriculation number ${normalizedTarget} verified (${courses.length} course row${
+            courses.length === 1 ? '' : 's'
+          } detected). Review the table below and submit.`,
         });
       }
     } catch (err) {
@@ -306,15 +354,17 @@ export function OcrUploader({
   }
 
   async function submit() {
-    if (!hasMatch || busy !== 'idle') return;
+    if (!text.trim() || busy !== 'idle') return;
     setBusy('submitting');
     setStatus({
       type: 'warning',
-      text: 'Saving verified result slip and course breakdown…',
+      text: hasMatch
+        ? 'Validating PDF result slip, checking academic thresholds, and updating transcript…'
+        : 'Logging matriculation mismatch and dispatching advisor alert…',
     });
 
     try {
-      const res = await fetch('/api/portal/results', {
+      const res = await fetch('/api/students/results/upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -327,12 +377,29 @@ export function OcrUploader({
       });
       const data = (await res.json()) as {
         error?: string;
+        matricMatched?: boolean;
+        validationStatus?: string;
+        computedGpa?: number | null;
+        faults?: ResultScanFault[];
+        notificationsDispatched?: boolean;
+        recentScans?: ResultScanLog[];
         studentOverview?: StudentAcademicOverview;
       };
+
+      if (data.recentScans && onScansUpdated) {
+        onScansUpdated(data.recentScans);
+      }
+      if (Array.isArray(data.faults)) {
+        setServerFaults(data.faults);
+      }
+
       if (!res.ok) {
+        setNotifiedServer(data.matricMatched === false);
         setStatus({
           type: 'error',
-          text: data.error || 'Unable to submit verified result.',
+          text:
+            data.error ||
+            'Matriculation mismatch detected. Scan logged and Level Advisor notified.',
         });
         return;
       }
@@ -340,10 +407,27 @@ export function OcrUploader({
       if (data.studentOverview && onSubmitted) {
         onSubmitted(data.studentOverview);
       }
-      setStatus({
-        type: 'success',
-        text: `Result verification saved for ${session} (${semester === 1 ? 'First' : 'Second'} Semester).`,
-      });
+      setNotifiedServer(Boolean(data.notificationsDispatched));
+
+      if (data.notificationsDispatched && (data.faults?.length ?? 0) > 0) {
+        setStatus({
+          type: 'warning',
+          text: `Result saved for ${session} (${
+            semester === 1 ? 'First' : 'Second'
+          } Semester) with ${data.faults?.length} fault flag(s). Alerts sent to you and your Level Advisor.`,
+        });
+      } else {
+        setStatus({
+          type: 'success',
+          text: `Result verification saved for ${session} (${
+            semester === 1 ? 'First' : 'Second'
+          } Semester)${
+            data.computedGpa !== null && data.computedGpa !== undefined
+              ? ` · Semester GPA ${data.computedGpa.toFixed(2)}`
+              : ''
+          }.`,
+        });
+      }
     } finally {
       setBusy('idle');
     }
@@ -362,12 +446,12 @@ export function OcrUploader({
           </div>
           <div>
             <h2 className="panel-title" id="ocr-heading">
-              PDF result OCR verification
+              PDF result scanner &amp; validation
             </h2>
             <p className="panel-copy">
               Upload your LASU PDF academic statement of results (or clear slip
-              image) to verify your matriculation number and populate your
-              semester table.
+              image) to verify your matriculation number, inspect academic
+              faults, and populate your semester transcript.
             </p>
           </div>
         </div>
@@ -390,7 +474,7 @@ export function OcrUploader({
         </div>
         <div className={`ocr-step ${currentStep >= 3 ? 'active' : ''}`}>
           <span className="ocr-step-num">3</span>
-          <span>Review table &amp; submit</span>
+          <span>Validate &amp; submit</span>
         </div>
       </div>
 
@@ -473,6 +557,8 @@ export function OcrUploader({
               setText('');
               setParsedRows([]);
               setScanMeta(null);
+              setServerFaults(null);
+              setNotifiedServer(false);
               setStatus(null);
             }}
           >
@@ -496,16 +582,51 @@ export function OcrUploader({
           <button
             type="button"
             className="secondary-button"
-            disabled={!hasMatch || busy !== 'idle'}
+            disabled={busy !== 'idle'}
             onClick={submit}
           >
-            <Icon name="checkCircle" size={16} />
+            <Icon name={hasMatch ? 'checkCircle' : 'alert'} size={16} />
             <span>
-              {busy === 'submitting' ? 'Submitting…' : 'Submit verified result'}
+              {busy === 'submitting'
+                ? 'Validating…'
+                : hasMatch
+                  ? 'Submit & validate PDF'
+                  : 'Log mismatch & notify advisor'}
             </span>
           </button>
         ) : null}
       </div>
+
+      {text && activeFaults.length > 0 ? (
+        <div className="scan-fault-list" role="region" aria-label="Detected validation flags">
+          {activeFaults.map((fault, idx) => (
+            <div
+              key={`${fault.code}-${idx}`}
+              className={`scan-fault-item ${
+                fault.severity === 'danger' ? 'is-danger' : 'is-warning'
+              }`}
+            >
+              <Icon name="alert" size={15} />
+              <div>
+                <strong className="mono">{fault.code}</strong>
+                <span>{fault.message}</span>
+              </div>
+            </div>
+          ))}
+          {notifiedServer ? (
+            <div className="scan-fault-item is-info">
+              <Icon name="bell" size={15} />
+              <div>
+                <strong>Notifications dispatched</strong>
+                <span>
+                  Both your notification inbox and your assigned Level Advisor
+                  have been alerted.
+                </span>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {text ? (
         <div className="ocr-review">
@@ -515,7 +636,10 @@ export function OcrUploader({
               <span className="field-hint">
                 {hasMatch
                   ? `Matches ${normalizedTarget}`
-                  : 'Matriculation number not matched'}
+                  : `Mismatch (${liveEval?.extractedMatric || 'no matric found'})`}
+                {liveEval?.computedGpa !== null && liveEval?.computedGpa !== undefined
+                  ? ` · Preview GPA ${liveEval.computedGpa.toFixed(2)}`
+                  : ''}
               </span>
             </div>
             <textarea
@@ -602,7 +726,9 @@ export function OcrUploader({
                           onChange={(e) => {
                             const val = Number.parseInt(e.target.value || '0', 10);
                             updateRow(idx, {
-                              units: Number.isFinite(val) ? Math.max(1, Math.min(12, val)) : 1,
+                              units: Number.isFinite(val)
+                                ? Math.max(1, Math.min(12, val))
+                                : 1,
                             });
                           }}
                         />
@@ -615,7 +741,9 @@ export function OcrUploader({
                           onChange={(e) => {
                             const val = Number.parseFloat(e.target.value || '0');
                             updateRow(idx, {
-                              score: Number.isFinite(val) ? Math.max(0, Math.min(100, val)) : 0,
+                              score: Number.isFinite(val)
+                                ? Math.max(0, Math.min(100, val))
+                                : 0,
                             });
                           }}
                         />
@@ -628,7 +756,9 @@ export function OcrUploader({
                       <td className="mono">{row.grade_point.toFixed(1)}</td>
                       <td>
                         <span
-                          className={`status-pill ${row.passed ? 'is-passed' : 'is-carryover'}`}
+                          className={`status-pill ${
+                            row.passed ? 'is-passed' : 'is-carryover'
+                          }`}
                         >
                           {row.passed ? 'Passed' : 'Carryover'}
                         </span>

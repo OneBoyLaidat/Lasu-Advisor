@@ -439,7 +439,7 @@ export function MessagesView({
                 </div>
 
                 <div className="dm-header-actions">
-                  {selectedChat.status === 'active' ? (
+                  {profile.role !== 'student' && selectedChat.status === 'active' ? (
                     <Link
                       href={`/dashboard?scheduleWith=${encodeURIComponent(
                         selectedChat.partner.user_id

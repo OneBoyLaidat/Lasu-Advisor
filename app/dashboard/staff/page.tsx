@@ -22,9 +22,11 @@ export default async function StaffManagementPage() {
   const data = await getAdminStaffManagementData(ctx);
   return (
     <StaffManagementView
+      initialStats={data.stats}
       initialStaff={data.staff}
       faculties={data.faculties}
       departments={data.departments}
+      classes={data.classes}
     />
   );
 }
