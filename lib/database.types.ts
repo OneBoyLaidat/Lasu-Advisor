@@ -10,7 +10,6 @@ type ProfileRow = {
   department_id: string | null;
   faculty_id: string | null;
   staff_id: string | null;
-  access_code?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -236,7 +235,15 @@ export type Database = {
       check_matric_available: { Args: { target_matric: string }; Returns: boolean };
       ensure_student_profile: { Args: Record<string, never>; Returns: boolean };
       set_security_question: { Args: { question: string; answer: string }; Returns: undefined };
-      regenerate_access_code: { Args: Record<string, never>; Returns: string };
+      assign_cohort_advisor: {
+        Args: {
+          target_level: number;
+          new_advisor_id: string;
+          admission_session?: string | null;
+          reason?: string;
+        };
+        Returns: number;
+      };
       reassign_student_advisor: {
         Args: { target_student_id: string; new_advisor_id: string; reason?: string };
         Returns: string;

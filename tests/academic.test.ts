@@ -4,6 +4,7 @@ import {
   calculateGradeFromScore,
   computeDefaultLevel,
   computeStudentAcademicOverview,
+  detectSessionAndSemester,
   formatEntryMode,
   getAcademicSessions,
   getCurrentAcademicSession,
@@ -59,6 +60,39 @@ test('parses structured course rows from OCR result slip text', () => {
   assert.equal(rows[1].passed, false);
   assert.equal(rows[2].course_code, 'GNS 301');
   assert.equal(rows[2].units, 2);
+});
+
+test('parses LASU PDF broadsheet table rows (UNIT CA EXAM TOTAL GRADE GP POINTS) and ignores withheld/summary lines', () => {
+  const broadsheetText = [
+    'LAGOS STATE UNIVERSITY',
+    'SESSION OF ADMISSION 2024/2025',
+    'Outstanding Courses (Not Done / Registered)',
+    'CMD 013 CSD 018 CPD 021 CSD 021 CSD 023 CSD 025',
+    '2024/2025 — FIRST SEMESTER',
+    'Results Withheld Pending Clearance',
+    '2025/2026 — FIRST SEMESTER | TNU: 4 | TCP: 20 | GPA: 5.00',
+    'COURSE CODE COURSE TITLE UNIT CA (30) EXAM (70) TOTAL GRADE GP POINTS (CP)',
+    'CSD 027 Computer Application Packages II 2 29.0 68.0 97.0 A 5.00 10.0',
+    'CSD 029 Computer Systems Troubleshooting 2 28.0 50.0 78.0 A 5.00 10.0',
+    'SEMESTER SUMMARY: 4 — GPA: 5.00 20',
+  ].join('\n');
+
+  const rows = parseOcrCourses(broadsheetText);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].course_code, 'CSD 027');
+  assert.equal(rows[0].course_title, 'Computer Application Packages II');
+  assert.equal(rows[0].units, 2);
+  assert.equal(rows[0].score, 97);
+  assert.equal(rows[0].grade, 'A');
+
+  assert.equal(rows[1].course_code, 'CSD 029');
+  assert.equal(rows[1].units, 2);
+  assert.equal(rows[1].score, 78);
+  assert.equal(rows[1].grade, 'A');
+
+  const detected = detectSessionAndSemester(broadsheetText);
+  assert.equal(detected.session, '2025/2026');
+  assert.equal(detected.semester, 1);
 });
 
 test('computes CGPA, credits earned, carryovers, courses passed, and per-semester breakdowns', () => {

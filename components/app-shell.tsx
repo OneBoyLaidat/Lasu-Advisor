@@ -78,6 +78,7 @@ export function AppShell({
                   <Link
                     key={item.href}
                     href={item.href}
+                    prefetch={true}
                     className={`nav-link ${active ? 'is-active' : ''}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setMenuOpen(false)}
@@ -211,6 +212,7 @@ export function AppShell({
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={true}
                 className={`mobile-bottom-link ${active ? 'is-active' : ''}`}
                 aria-current={active ? 'page' : undefined}
               >

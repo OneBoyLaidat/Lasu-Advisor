@@ -34,6 +34,7 @@ export default async function DashboardPage({
       cohortResults={data.cohortResults}
       initialMeetings={data.meetings}
       advisingStudents={data.advisingStudents}
+      hodCohorts={data.hodCohorts}
       initialScheduleWith={resolvedParams?.scheduleWith ?? null}
     />
   );

@@ -22,7 +22,7 @@ export type AdvisorSummary = {
 };
 
 export type CohortAssignmentSummary = {
-  programme: string;
+  programme?: string;
   admission_session: string;
   level: number;
   student_count: number;
@@ -39,7 +39,6 @@ export type Profile = {
   level: string | null;
   admission_session: string | null;
   entry_mode?: EntryMode | null;
-  access_code: string;
   required_credits: number;
   assigned_advisor?: AdvisorSummary | null;
   assigned_cohorts?: CohortAssignmentSummary[];
@@ -240,5 +239,50 @@ export type AdvisingStudentOption = {
   level: number;
   cgpa: number | null;
   is_at_risk: boolean;
+};
+
+export type CohortLevelRow = {
+  level: number;
+  student_count: number;
+  admission_sessions: string[];
+  current_advisor_id: string | null;
+  current_advisor_name: string | null;
+  current_advisor_staff_id: string | null;
+};
+
+export type CohortAdvisorOption = {
+  id: string;
+  staff_id: string;
+  full_name: string;
+  role: Role;
+  email: string | null;
+  department: string | null;
+  assigned_levels: number[];
+  assigned_students: number;
+};
+
+export type FacultyOption = {
+  id: string;
+  name: string;
+};
+
+export type DepartmentOption = {
+  id: string;
+  name: string;
+  code: string;
+  faculty_id: string;
+};
+
+export type StaffMemberRecord = {
+  id: string;
+  full_name: string;
+  email: string;
+  staff_id: string;
+  role: Exclude<Role, 'student'>;
+  department_id: string | null;
+  department_name: string | null;
+  faculty_id: string | null;
+  faculty_name: string | null;
+  created_at: string;
 };
 

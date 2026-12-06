@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { createWorker } from 'tesseract.js';
 import {
   calculateGradeFromScore,
+  detectSessionAndSemester,
   getAcademicSessions,
   getCurrentAcademicSession,
   parseOcrCourses,
@@ -13,12 +14,49 @@ import { normalizeMatric } from '@/lib/identity';
 import type { StudentAcademicOverview } from '@/lib/types';
 import { Icon } from './icons';
 
-const SESSIONS = getAcademicSessions();
+const BASE_SESSIONS = getAcademicSessions();
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function isPdfFile(file: File): boolean {
+  return (
+    file.type === 'application/pdf' ||
+    file.name.toLowerCase().endsWith('.pdf')
+  );
+}
+
+type TextItemLike = {
+  str: string;
+  transform: number[];
+};
+
+function groupPdfPageText(items: unknown[]): string {
+  const rows = new Map<number, Array<{ x: number; str: string }>>();
+  for (const raw of items) {
+    const item = raw as Partial<TextItemLike>;
+    if (typeof item.str !== 'string' || !item.str.trim() || !Array.isArray(item.transform)) {
+      continue;
+    }
+    const y = Math.round((item.transform[5] ?? 0) / 3) * 3;
+    const x = item.transform[4] ?? 0;
+    const existing = rows.get(y) ?? [];
+    existing.push({ x, str: item.str });
+    rows.set(y, existing);
+  }
+
+  return Array.from(rows.keys())
+    .sort((a, b) => b - a)
+    .map((y) =>
+      (rows.get(y) ?? [])
+        .sort((a, b) => a.x - b.x)
+        .map((chunk) => chunk.str)
+        .join('  ')
+    )
+    .join('\n');
 }
 
 export function OcrUploader({
@@ -31,8 +69,10 @@ export function OcrUploader({
   const [file, setFile] = useState<File | undefined>();
   const [text, setText] = useState('');
   const [session, setSession] = useState<string>(getCurrentAcademicSession());
+  const [sessionOptions, setSessionOptions] = useState<string[]>(BASE_SESSIONS);
   const [semester, setSemester] = useState<1 | 2>(1);
   const [parsedRows, setParsedRows] = useState<ParsedOcrCourse[]>([]);
+  const [scanMeta, setScanMeta] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState<'idle' | 'scanning' | 'submitting'>('idle');
   const [status, setStatus] = useState<{
@@ -48,11 +88,25 @@ export function OcrUploader({
 
   const currentStep = text ? 3 : file ? 2 : 1;
 
+  function applyDetectedTerm(extracted: string) {
+    const detected = detectSessionAndSemester(extracted);
+    if (detected.session) {
+      setSessionOptions((prev) =>
+        prev.includes(detected.session!) ? prev : [detected.session!, ...prev]
+      );
+      setSession(detected.session);
+    }
+    if (detected.semester) {
+      setSemester(detected.semester);
+    }
+  }
+
   function selectFile(nextFile?: File) {
     if (!nextFile) return;
     setFile(nextFile);
     setText('');
     setParsedRows([]);
+    setScanMeta(null);
     setStatus(null);
   }
 
@@ -104,45 +158,149 @@ export function OcrUploader({
     setParsedRows((prev) => prev.filter((_, i) => i !== idx));
   }
 
+  async function extractPdfTextAndOcr(pdfFile: File): Promise<{
+    extractedText: string;
+    pageCount: number;
+    mode: 'pdf-text' | 'pdf-ocr';
+  }> {
+    const pdfjs = await import('pdfjs-dist');
+    pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+
+    const buffer = await pdfFile.arrayBuffer();
+    const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer) }).promise;
+    const pageCount = doc.numPages;
+
+    // 1. Fast vector-text pass (for digitally generated PDFs)
+    const embeddedPages: string[] = [];
+    for (let p = 1; p <= pageCount; p += 1) {
+      const page = await doc.getPage(p);
+      const tc = await page.getTextContent();
+      embeddedPages.push(groupPdfPageText(tc.items));
+    }
+    const combinedEmbedded = embeddedPages.join('\n').trim();
+    const compactLen = combinedEmbedded.replace(/\s+/g, '').length;
+
+    if (
+      compactLen >= 60 &&
+      (parseOcrCourses(combinedEmbedded).length > 0 ||
+        /LAGOS\s+STATE\s+UNIVERSITY|MATRICULATION|COURSE\s+CODE/i.test(combinedEmbedded))
+    ) {
+      return {
+        extractedText: combinedEmbedded,
+        pageCount,
+        mode: 'pdf-text',
+      };
+    }
+
+    // 2. Scanned / rasterized PDF fallback: render each page to canvas and run Tesseract OCR
+    const worker = await createWorker('eng');
+    const ocrPages: string[] = [];
+    try {
+      for (let p = 1; p <= pageCount; p += 1) {
+        setStatus({
+          type: 'warning',
+          text: `Running local OCR on PDF page ${p} of ${pageCount}…`,
+        });
+
+        const page = await doc.getPage(p);
+        const viewport = page.getViewport({ scale: 2.2 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const ctx2d = canvas.getContext('2d');
+        if (!ctx2d) {
+          throw new Error('Unable to initialize canvas for PDF OCR rendering.');
+        }
+
+        await page.render({ canvas, canvasContext: ctx2d, viewport }).promise;
+        const { data } = await worker.recognize(canvas);
+        if (data.text.trim()) {
+          ocrPages.push(data.text.trim());
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    } finally {
+      await worker.terminate();
+    }
+
+    return {
+      extractedText: ocrPages.join('\n\n'),
+      pageCount,
+      mode: 'pdf-ocr',
+    };
+  }
+
   async function scan() {
     if (!file || busy !== 'idle') return;
     setBusy('scanning');
-    setStatus({
-      type: 'warning',
-      text: 'Scanning document locally in your browser…',
-    });
+    setScanMeta(null);
 
-    const worker = await createWorker('eng');
     try {
-      const { data } = await worker.recognize(file);
-      setText(data.text);
-      const courses = parseOcrCourses(data.text);
+      let extractedText = '';
+      if (isPdfFile(file)) {
+        setStatus({
+          type: 'warning',
+          text: 'Inspecting PDF result slip locally in your browser…',
+        });
+        const pdfResult = await extractPdfTextAndOcr(file);
+        extractedText = pdfResult.extractedText;
+        setScanMeta(
+          `PDF · ${pdfResult.pageCount} page${pdfResult.pageCount === 1 ? '' : 's'} · ${
+            pdfResult.mode === 'pdf-text' ? 'Direct PDF text extraction' : 'Page-rendered OCR'
+          }`
+        );
+      } else {
+        setStatus({
+          type: 'warning',
+          text: 'Scanning image result slip locally in your browser…',
+        });
+        const worker = await createWorker('eng');
+        try {
+          const { data } = await worker.recognize(file);
+          extractedText = data.text;
+          setScanMeta('Image OCR');
+        } finally {
+          await worker.terminate();
+        }
+      }
+
+      setText(extractedText);
+      const courses = parseOcrCourses(extractedText);
       setParsedRows(courses);
+      applyDetectedTerm(extractedText);
 
       const matched =
         Boolean(normalizedTarget) &&
-        normalizeMatric(data.text).includes(normalizedTarget);
-      setStatus(
-        matched
-          ? {
-              type: 'success',
-              text: `Matriculation number ${normalizedTarget} verified (${courses.length} course row${courses.length === 1 ? '' : 's'} detected). Review the table below and submit.`,
-            }
-          : {
-              type: 'error',
-              text: 'No matching matriculation number was detected; this document cannot be submitted.',
-            }
-      );
+        normalizeMatric(extractedText).includes(normalizedTarget);
+
+      if (matched) {
+        setStatus({
+          type: 'success',
+          text: `Matriculation number ${normalizedTarget} verified (${courses.length} course row${
+            courses.length === 1 ? '' : 's'
+          } detected). Review the table below and submit.`,
+        });
+      } else {
+        const hasNaMatric = /MATRICULATION\s+NUMBER\s*[:\s]*N\s*\/\s*A/i.test(
+          extractedText
+        );
+        setStatus({
+          type: 'error',
+          text: hasNaMatric
+            ? `This document shows "Matriculation Number: N/A" instead of your registered matriculation number (${normalizedTarget}). Only slips bearing your matriculation number can be submitted.`
+            : `No matching matriculation number (${normalizedTarget || 'missing'}) was detected in this document; it cannot be submitted.`,
+        });
+      }
     } catch (err) {
       setStatus({
         type: 'error',
         text:
           err instanceof Error
             ? err.message
-            : 'Unable to scan this image. Try a clearer result slip.',
+            : 'Unable to scan this document. Upload a valid LASU PDF or clear image result slip.',
       });
     } finally {
-      await worker.terminate();
       setBusy('idle');
     }
   }
@@ -161,7 +319,7 @@ export function OcrUploader({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ocrText: text,
-          documentName: file?.name || 'result-slip',
+          documentName: file?.name || 'result-slip.pdf',
           session,
           semester,
           courses: parsedRows.filter((r) => r.course_code.trim().length >= 3),
@@ -204,11 +362,12 @@ export function OcrUploader({
           </div>
           <div>
             <h2 className="panel-title" id="ocr-heading">
-              Result OCR verification
+              PDF result OCR verification
             </h2>
             <p className="panel-copy">
-              Upload your result slip to verify your matriculation number and
-              populate your semester table.
+              Upload your LASU PDF academic statement of results (or clear slip
+              image) to verify your matriculation number and populate your
+              semester table.
             </p>
           </div>
         </div>
@@ -223,11 +382,11 @@ export function OcrUploader({
       <div className="ocr-steps" aria-label="Verification progress">
         <div className={`ocr-step ${currentStep >= 1 ? 'active' : ''}`}>
           <span className="ocr-step-num">1</span>
-          <span>Select slip</span>
+          <span>Select PDF slip</span>
         </div>
         <div className={`ocr-step ${currentStep >= 2 ? 'active' : ''}`}>
           <span className="ocr-step-num">2</span>
-          <span>Local OCR scan</span>
+          <span>PDF extract &amp; OCR</span>
         </div>
         <div className={`ocr-step ${currentStep >= 3 ? 'active' : ''}`}>
           <span className="ocr-step-num">3</span>
@@ -243,7 +402,7 @@ export function OcrUploader({
             value={session}
             onChange={(e) => setSession(e.target.value)}
           >
-            {SESSIONS.map((s) => (
+            {sessionOptions.map((s) => (
               <option key={s} value={s}>
                 {s}
               </option>
@@ -281,17 +440,17 @@ export function OcrUploader({
           <Icon name="upload" size={20} />
         </div>
         <div className="upload-zone-title">
-          Drop your result slip image here, or click to browse
+          Drop your LASU PDF result statement here, or click to browse
         </div>
         <div className="upload-zone-sub">
-          Supports PNG, JPG, and WebP screenshots. Recognition runs locally in
-          your browser.
+          Supports multi-page LASU PDF result statements (digital or scanned)
+          and PNG/JPG screenshots. Processing runs locally in your browser.
         </div>
         <input
           type="file"
-          accept="image/*"
+          accept="application/pdf,.pdf,image/*"
           className="upload-file-input"
-          aria-label="Upload academic result image"
+          aria-label="Upload PDF academic result slip"
           onChange={(e) => selectFile(e.target.files?.[0])}
         />
       </div>
@@ -301,7 +460,10 @@ export function OcrUploader({
           <div className="file-chip-info">
             <Icon name="fileText" size={16} />
             <strong>{file.name}</strong>
-            <span>{formatBytes(file.size)}</span>
+            <span>
+              {formatBytes(file.size)}
+              {scanMeta ? ` · ${scanMeta}` : ''}
+            </span>
           </div>
           <button
             type="button"
@@ -310,6 +472,7 @@ export function OcrUploader({
               setFile(undefined);
               setText('');
               setParsedRows([]);
+              setScanMeta(null);
               setStatus(null);
             }}
           >
@@ -326,7 +489,7 @@ export function OcrUploader({
           onClick={scan}
         >
           <Icon name="scan" size={16} />
-          <span>{busy === 'scanning' ? 'Scanning…' : 'Scan document'}</span>
+          <span>{busy === 'scanning' ? 'Scanning PDF…' : 'Scan PDF / document'}</span>
         </button>
 
         {text ? (
@@ -348,7 +511,7 @@ export function OcrUploader({
         <div className="ocr-review">
           <div className="field">
             <div className="field-header">
-              <label htmlFor="ocr-extracted-text">Extracted OCR text</label>
+              <label htmlFor="ocr-extracted-text">Extracted text</label>
               <span className="field-hint">
                 {hasMatch
                   ? `Matches ${normalizedTarget}`
@@ -399,9 +562,9 @@ export function OcrUploader({
                 {parsedRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="results-empty-cell">
-                      No course rows automatically detected in OCR text. Click
-                      &ldquo;Add course row&rdquo; to enter courses from the
-                      scanned slip.
+                      No course rows automatically detected in extracted text.
+                      Click &ldquo;Add course row&rdquo; to enter courses from
+                      the scanned slip.
                     </td>
                   </tr>
                 ) : (
@@ -412,7 +575,7 @@ export function OcrUploader({
                           type="text"
                           className="table-input mono"
                           value={row.course_code}
-                          placeholder="CSC 301"
+                          placeholder="CSD 027"
                           onChange={(e) =>
                             updateRow(idx, {
                               course_code: e.target.value.toUpperCase(),

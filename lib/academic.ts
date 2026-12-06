@@ -171,11 +171,62 @@ export type ParsedOcrCourse = {
 };
 
 /**
- * Parses course rows from OCR text extracted from a university result slip.
- * Recognizes formats such as:
- *   CSC 301  Data Structures & Algorithms   3   74   A
- *   CSC301 | Operating Systems | 3 | 62 | B
- *   GNS 201  2  35  F
+ * Detects the active academic session and semester from a result slip / broadsheet.
+ * Prefers graded semester headers (e.g. "2025/2026 — FIRST SEMESTER") over
+ * withheld/admission metadata lines.
+ */
+export function detectSessionAndSemester(ocrText: string): {
+  session?: string;
+  semester?: 1 | 2;
+} {
+  const headerRegex =
+    /\b(20\d{2}\s*\/\s*20\d{2})\s*[-–—|:\u2014]?\s*(FIRST|SECOND|1ST|2ND)\s+SEMESTER\b/gi;
+  const matches: Array<{ session: string; semester: 1 | 2; index: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = headerRegex.exec(ocrText)) !== null) {
+    const cleanSession = m[1].replace(/\s+/g, '');
+    const semWord = m[2].toUpperCase();
+    const semester: 1 | 2 = semWord === 'SECOND' || semWord === '2ND' ? 2 : 1;
+    matches.push({ session: cleanSession, semester, index: m.index });
+  }
+
+  if (matches.length > 0) {
+    // Prefer a match that is NOT immediately followed by "Results Withheld"
+    const nonWithheld = matches.filter((entry) => {
+      const lookahead = ocrText.slice(entry.index, entry.index + 200);
+      return !/withheld|pending clearance/i.test(lookahead);
+    });
+    const chosen =
+      nonWithheld.length > 0
+        ? nonWithheld[nonWithheld.length - 1]
+        : matches[matches.length - 1];
+    return { session: chosen.session, semester: chosen.semester };
+  }
+
+  const lines = ocrText.split(/\r?\n/);
+  for (const line of lines) {
+    if (/admission|exit/i.test(line)) continue;
+    const sessMatch = line.match(/\b(20\d{2}\s*\/\s*20\d{2})\b/);
+    if (sessMatch) {
+      return { session: sessMatch[1].replace(/\s+/g, '') };
+    }
+  }
+
+  return {};
+}
+
+const IGNORED_COURSE_LINE_RE =
+  /\b(SEMESTER\s+SUMMARY|OUTSTANDING\s+COURSES|NOT\s+DONE|FAILED\s+COURSES|WITHHELD|PENDING\s+CLEARANCE|TOTAL\s+UNITS|COURSE\s+CODE)\b/i;
+
+/**
+ * Parses course rows from PDF text extraction or OCR output of a LASU result slip.
+ * Supports both:
+ * 1) LASU Broadsheet table rows:
+ *    CSD 027  Computer Application Packages II  2  29.0  68.0  97.0  A  5.00  10.0
+ * 2) Standard summary rows:
+ *    CSC 301  Data Structures & Algorithms   3   74   A
+ *    CSC301 | Operating Systems | 3 | 62 | B
+ *    GNS 201  2  35  F
  */
 export function parseOcrCourses(ocrText: string): ParsedOcrCourse[] {
   const lines = ocrText
@@ -186,38 +237,93 @@ export function parseOcrCourses(ocrText: string): ParsedOcrCourse[] {
   const seen = new Set<string>();
   const courses: ParsedOcrCourse[] = [];
 
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    if (IGNORED_COURSE_LINE_RE.test(rawLine)) continue;
+
+    // Normalize common OCR column separators
+    const line = rawLine.replace(/[|[\]]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
     const codeMatch = line.match(/\b([A-Z]{2,4})\s*-?\s*(\d{3})\b/i);
     if (!codeMatch) continue;
 
     const courseCode = `${codeMatch[1].toUpperCase()} ${codeMatch[2]}`;
-    if (seen.has(courseCode)) continue;
-
     const afterCode = line
       .slice((codeMatch.index ?? 0) + codeMatch[0].length)
-      .replace(/[|]+/g, ' ')
       .trim();
 
-    // Look for trailing numbers (units + score, optionally followed by grade letter)
-    const numericMatch = afterCode.match(
-      /^(?:(.*?)\s+)?(\d{1,2})\s+(\d{1,3}(?:\.\d{1,2})?)\s*([A-F])?\b/i
-    );
-    if (!numericMatch) continue;
+    if (!afterCode) continue;
 
-    const rawTitle = (numericMatch[1] || '')
+    let rawTitle = '';
+    let units = 0;
+    let score = 0;
+    let matchedRow = false;
+
+    // 1. Try LASU broadsheet row: [TITLE] UNIT CA EXAM TOTAL [GRADE] [GP] [POINTS]
+    const broadsheetMatch = afterCode.match(
+      /^(?:(.*?)\s+)?(\d{1,2})\s+(\d{1,2}(?:\.\d{1,2})?)\s+(\d{1,3}(?:\.\d{1,2})?)\s+(\d{1,3}(?:\.\d{1,2})?)(?:\s+([A-F]))?(?:\s+\d(?:\.\d{1,2})?(?:\s+\d{1,3}(?:\.\d{1,2})?)?)?\s*$/i
+    );
+    if (broadsheetMatch) {
+      const candidateUnits = Number.parseInt(broadsheetMatch[2], 10);
+      const candidateCa = Number.parseFloat(broadsheetMatch[3]);
+      const candidateExam = Number.parseFloat(broadsheetMatch[4]);
+      const candidateTotal = Number.parseFloat(broadsheetMatch[5]);
+
+      if (
+        Number.isFinite(candidateUnits) &&
+        candidateUnits >= 1 &&
+        candidateUnits <= 12 &&
+        Number.isFinite(candidateCa) &&
+        candidateCa >= 0 &&
+        candidateCa <= 100 &&
+        Number.isFinite(candidateExam) &&
+        candidateExam >= 0 &&
+        candidateExam <= 100 &&
+        Number.isFinite(candidateTotal) &&
+        candidateTotal >= 0 &&
+        candidateTotal <= 100
+      ) {
+        rawTitle = (broadsheetMatch[1] || '').trim();
+        units = candidateUnits;
+        score = candidateTotal;
+        matchedRow = true;
+      }
+    }
+
+    // 2. Fall back to standard compact row: [TITLE] UNIT SCORE [GRADE] [GP] [POINTS]
+    if (!matchedRow) {
+      const compactMatch = afterCode.match(
+        /^(?:(.*?)\s+)?(\d{1,2})\s+(\d{1,3}(?:\.\d{1,2})?)(?:\s+([A-F])(?:\s+\d(?:\.\d{1,2})?(?:\s+\d{1,3}(?:\.\d{1,2})?)?)?)?\s*$/i
+      );
+      if (compactMatch) {
+        const candidateUnits = Number.parseInt(compactMatch[2], 10);
+        const candidateScore = Number.parseFloat(compactMatch[3]);
+        if (
+          Number.isFinite(candidateUnits) &&
+          candidateUnits >= 1 &&
+          candidateUnits <= 12 &&
+          Number.isFinite(candidateScore) &&
+          candidateScore >= 0 &&
+          candidateScore <= 100
+        ) {
+          rawTitle = (compactMatch[1] || '').trim();
+          units = candidateUnits;
+          score = candidateScore;
+          matchedRow = true;
+        }
+      }
+    }
+
+    if (!matchedRow) continue;
+    if (seen.has(courseCode)) continue;
+
+    const cleanTitle = rawTitle
       .replace(/^[-:|–—\s]+|[-:|–—\s]+$/g, '')
       .trim();
-    const units = Number.parseInt(numericMatch[2], 10);
-    const score = Number.parseFloat(numericMatch[3]);
-
-    if (!Number.isFinite(units) || units < 1 || units > 12) continue;
-    if (!Number.isFinite(score) || score < 0 || score > 100) continue;
 
     const graded = calculateGradeFromScore(score);
     seen.add(courseCode);
     courses.push({
       course_code: courseCode,
-      course_title: rawTitle || `${courseCode} Course`,
+      course_title: cleanTitle || `${courseCode} Course`,
       units,
       score,
       grade: graded.grade,
@@ -376,8 +482,3 @@ export function computeStudentAcademicOverview(
   };
 }
 
-export function deriveFallbackAccessCode(seed: string): string {
-  const clean = seed.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-  const suffix = (clean.slice(0, 6) || 'PORTAL').padEnd(6, '0');
-  return `LASU-${suffix}`;
-}

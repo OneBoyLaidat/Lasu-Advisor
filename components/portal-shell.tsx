@@ -32,7 +32,9 @@ export function PortalShell({
       icon: 'message',
       badge: initialUnreadMessages,
     },
-    { href: '/dashboard/results', label: 'Results', icon: 'fileText' },
+    profile.role === 'admin'
+      ? { href: '/dashboard/staff', label: 'Staff', icon: 'users' }
+      : { href: '/dashboard/results', label: 'Results', icon: 'fileText' },
     { href: '/dashboard/profile', label: 'Profile', icon: 'settings' },
   ];
 

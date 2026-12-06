@@ -7,6 +7,8 @@ import type {
   AdvisingMeeting,
   AdvisingStudentOption,
   AtRiskStudentAlert,
+  CohortAdvisorOption,
+  CohortLevelRow,
   CohortStudentResultSummary,
   KpiCard,
   MeetingMode,
@@ -17,6 +19,7 @@ import type {
   StudentAcademicOverview,
 } from '@/lib/types';
 import { BrandLogoMark } from './brand';
+import { HodCohortManager } from './hod-cohort-manager';
 import { Icon } from './icons';
 
 const ROLE_TITLES: Record<Role, string> = {
@@ -170,6 +173,7 @@ export function DashboardView({
   cohortResults,
   initialMeetings,
   advisingStudents,
+  hodCohorts,
   initialScheduleWith,
 }: {
   profile: Profile;
@@ -179,6 +183,10 @@ export function DashboardView({
   cohortResults: CohortStudentResultSummary[];
   initialMeetings: AdvisingMeeting[];
   advisingStudents: AdvisingStudentOption[];
+  hodCohorts?: {
+    levels: CohortLevelRow[];
+    advisors: CohortAdvisorOption[];
+  } | null;
   initialScheduleWith: string | null;
 }) {
   const identifierLabel =
@@ -397,15 +405,14 @@ export function DashboardView({
     return list;
   }, [cohortResults, cohortSearch]);
 
-  const isStaffWithCohort =
+  const isAcademicStaff =
     profile.role === 'lecturer' ||
     profile.role === 'hod' ||
-    profile.role === 'dean' ||
-    profile.role === 'admin';
+    profile.role === 'dean';
 
   const canBookMeeting =
     profile.role === 'student' ||
-    (isStaffWithCohort && advisingStudents.length > 0);
+    (isAcademicStaff && advisingStudents.length > 0);
 
   return (
     <main className="page">
@@ -515,7 +522,7 @@ export function DashboardView({
       ) : null}
 
       {/* Classification Warning Panel — Lecturer / HOD / Dean when assigned students < 2.40 */}
-      {isStaffWithCohort && atRiskStudents.length > 0 ? (
+      {isAcademicStaff && atRiskStudents.length > 0 ? (
         <section
           className="card panel risk-cohort-panel"
           role="region"
@@ -596,7 +603,71 @@ export function DashboardView({
         </section>
       ) : null}
 
-      {/* Main Workspace: Expandable Uploaded Results Breakdown + Advising Meetings */}
+      {/* HOD Exclusive: Level Cohort Assignment Console */}
+      {profile.role === 'hod' ? (
+        <div style={{ marginTop: 20 }}>
+          <HodCohortManager
+            departmentName={profile.department}
+            initialLevels={hodCohorts?.levels}
+            initialAdvisors={hodCohorts?.advisors}
+          />
+        </div>
+      ) : null}
+
+      {/* Admin Workspace: Staff Management & Password Recovery (No access to student results) */}
+      {profile.role === 'admin' ? (
+        <section className="dash-workspace-grid" aria-label="Administrator operations">
+          <article className="card panel">
+            <div className="panel-header">
+              <div className="panel-title-wrap">
+                <div className="panel-icon">
+                  <Icon name="users" size={18} />
+                </div>
+                <div>
+                  <h2 className="panel-title">Staff account management</h2>
+                  <p className="panel-copy">
+                    Create new Lecturer, HOD, Dean, and Admin accounts and assign
+                    their faculties and departments directly on Supabase.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="card-actions">
+              <Link href="/dashboard/staff" className="primary-button">
+                <Icon name="users" size={15} />
+                <span>Open staff console</span>
+              </Link>
+            </div>
+          </article>
+
+          <article className="card panel">
+            <div className="panel-header">
+              <div className="panel-title-wrap">
+                <div className="panel-icon">
+                  <Icon name="lock" size={18} />
+                </div>
+                <div>
+                  <h2 className="panel-title">Password recovery queue</h2>
+                  <p className="panel-copy">
+                    Process non-email password reset requests submitted by students
+                    and staff members.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="card-actions">
+              <Link
+                href="/dashboard/profile#admin-resets-heading"
+                className="secondary-button"
+              >
+                <Icon name="settings" size={15} />
+                <span>Review reset requests</span>
+              </Link>
+            </div>
+          </article>
+        </section>
+      ) : (
+      /* Main Workspace for Academic Roles & Students */
       <section className="dash-workspace-grid">
         {/* Left: Uploaded Results Breakdown */}
         <article className="card panel dash-results-panel">
@@ -1147,6 +1218,7 @@ export function DashboardView({
           </div>
         </article>
       </section>
+      )}
     </main>
   );
 }

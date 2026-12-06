@@ -3207,3 +3207,30 @@ textarea:focus {
   }
 }
 
+.staff-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.skeleton-bar {
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 25%,
+    var(--surface-muted) 50%,
+    var(--surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: lasuSkeletonPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes lasuSkeletonPulse {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}

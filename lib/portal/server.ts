@@ -1,9 +1,9 @@
+import { cache } from 'react';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
 import {
   calculateGradeFromScore,
   computeStudentAcademicOverview,
-  deriveFallbackAccessCode,
   getCurrentAcademicSession,
   getDegreeClassification,
 } from '@/lib/academic';
@@ -16,13 +16,18 @@ import type {
   AtRiskStudentAlert,
   ChatMessage,
   ChatThread,
+  CohortAdvisorOption,
   CohortAssignmentSummary,
+  CohortLevelRow,
   CohortStudentResultSummary,
+  DepartmentOption,
+  FacultyOption,
   KpiCard,
   NotificationItem,
   Profile,
   ResultCourseRow,
   Role,
+  StaffMemberRecord,
   StudentAcademicOverview,
 } from '@/lib/types';
 
@@ -72,44 +77,27 @@ type RawProfileRow = {
   department_id: string | null;
   faculty_id: string | null;
   staff_id: string | null;
-  access_code?: string | null;
 };
 
 async function resolveAssignedAdvisorForStudent(
   reader: AuthenticatedPortalContext['reader'],
-  studentUserId: string,
   departmentId: string | null,
-  programme: string,
-  admissionSession: string,
   level: number,
   explicitAdvisorId: string | null | undefined
 ): Promise<{ advisorId: string | null; summary: AdvisorSummary | null }> {
   let advisorId = explicitAdvisorId ?? null;
 
   if (!advisorId && departmentId) {
-    const { data: cohortAssignment } = await reader
+    const { data: deptLevelAssignment } = await reader
       .from('adviser_assignments')
       .select('lecturer_id')
       .eq('department_id', departmentId)
-      .eq('programme', programme)
-      .eq('admission_session', admissionSession)
       .eq('level', level)
       .is('ends_at', null)
+      .order('starts_at', { ascending: false })
+      .limit(1)
       .maybeSingle();
-    advisorId = cohortAssignment?.lecturer_id ?? null;
-
-    if (!advisorId) {
-      // Fall back to any active advisor in the same department & level
-      const { data: deptLevelAssignment } = await reader
-        .from('adviser_assignments')
-        .select('lecturer_id')
-        .eq('department_id', departmentId)
-        .eq('level', level)
-        .is('ends_at', null)
-        .limit(1)
-        .maybeSingle();
-      advisorId = deptLevelAssignment?.lecturer_id ?? null;
-    }
+    advisorId = deptLevelAssignment?.lecturer_id ?? null;
   }
 
   if (!advisorId) {
@@ -149,290 +137,313 @@ async function resolveAssignedAdvisorForStudent(
   };
 }
 
-export async function getAuthenticatedPortalContext(): Promise<
-  | { authenticated: false }
-  | { authenticated: true; incomplete: true; profileErrorMessage?: string }
-  | ({ authenticated: true; incomplete: false } & AuthenticatedPortalContext)
-> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+export const getAuthenticatedPortalContext = cache(
+  async (): Promise<
+    | { authenticated: false }
+    | { authenticated: true; incomplete: true; profileErrorMessage?: string }
+    | ({ authenticated: true; incomplete: false } & AuthenticatedPortalContext)
+  > => {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-  if (!user) {
-    return { authenticated: false };
-  }
+    if (!user) {
+      return { authenticated: false };
+    }
 
-  let { data: baseProfile, error: profileError } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .maybeSingle();
-
-  if (!baseProfile) {
-    await supabase.rpc('ensure_student_profile');
-    const retry = await supabase
+    let { data: baseProfile, error: profileError } = await supabase
       .from('profiles')
       .select('*')
       .eq('id', user.id)
       .maybeSingle();
-    baseProfile = retry.data;
-    if (retry.error) profileError = retry.error;
-  }
-
-  const service = getServiceClient();
-
-  if (!baseProfile && service) {
-    const serviceRead = await service
-      .from('profiles')
-      .select('*')
-      .eq('id', user.id)
-      .maybeSingle();
-    baseProfile = serviceRead.data;
 
     if (!baseProfile) {
-      const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
-      const isStudent =
-        meta.account_type === 'student' || typeof meta.matric_no === 'string';
-      if (isStudent && typeof meta.matric_no === 'string') {
-        const deptName =
-          typeof meta.department === 'string' && meta.department.trim()
-            ? meta.department.trim()
-            : 'Computer Science';
-        const { data: dept } = await service
-          .from('departments')
-          .select('id, faculty_id, name')
-          .eq('name', deptName)
-          .maybeSingle();
+      await supabase.rpc('ensure_student_profile');
+      const retry = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', user.id)
+        .maybeSingle();
+      baseProfile = retry.data;
+      if (retry.error) profileError = retry.error;
+    }
 
-        if (dept) {
-          const fullName =
-            typeof meta.full_name === 'string' && meta.full_name.trim().length >= 2
-              ? meta.full_name.trim()
-              : 'LASU Student';
-          await service.from('profiles').upsert(
-            {
-              id: user.id,
-              full_name: fullName,
-              role: 'student',
-              email: null,
-              staff_id: null,
-              department_id: dept.id,
-              faculty_id: dept.faculty_id,
-            },
-            { onConflict: 'id' }
-          );
+    const service = getServiceClient();
 
-          const entryMode =
-            meta.entry_mode === 'direct_entry' ? 'direct_entry' : 'utme';
-          const rawDigits = String(meta.level ?? '').replace(/\D+/g, '');
-          let levelNum = rawDigits
-            ? Number.parseInt(rawDigits, 10)
-            : entryMode === 'direct_entry'
-              ? 200
-              : 100;
-          if (entryMode === 'direct_entry' && levelNum < 200) levelNum = 200;
+    if (!baseProfile && service) {
+      const serviceRead = await service
+        .from('profiles')
+        .select('*')
+        .eq('id', user.id)
+        .maybeSingle();
+      baseProfile = serviceRead.data;
 
-          const studentPayload = {
-            user_id: user.id,
-            matric_no: normalizeMatric(meta.matric_no),
-            programme:
-              typeof meta.programme === 'string' && meta.programme.trim()
-                ? meta.programme.trim()
-                : dept.name,
-            level: levelNum,
-            admission_session:
-              typeof meta.admission_session === 'string' &&
-              /^\d{4}\/\d{4}$/.test(meta.admission_session)
-                ? meta.admission_session
-                : '2026/2027',
-          };
-
-          const { error: spErr } = await service
-            .from('student_profiles')
-            .upsert({ ...studentPayload, entry_mode: entryMode }, { onConflict: 'user_id' });
-          if (spErr) {
-            await service
-              .from('student_profiles')
-              .upsert(studentPayload as never, { onConflict: 'user_id' });
-          }
-
-          const reloaded = await service
-            .from('profiles')
-            .select('*')
-            .eq('id', user.id)
+      if (!baseProfile) {
+        const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+        const isStudent =
+          meta.account_type === 'student' || typeof meta.matric_no === 'string';
+        if (isStudent && typeof meta.matric_no === 'string') {
+          const deptName =
+            typeof meta.department === 'string' && meta.department.trim()
+              ? meta.department.trim()
+              : 'Computer Science';
+          const { data: dept } = await service
+            .from('departments')
+            .select('id, faculty_id, name')
+            .eq('name', deptName)
             .maybeSingle();
-          baseProfile = reloaded.data;
+
+          if (dept) {
+            const fullName =
+              typeof meta.full_name === 'string' && meta.full_name.trim().length >= 2
+                ? meta.full_name.trim()
+                : 'LASU Student';
+            await service.from('profiles').upsert(
+              {
+                id: user.id,
+                full_name: fullName,
+                role: 'student',
+                email: null,
+                staff_id: null,
+                department_id: dept.id,
+                faculty_id: dept.faculty_id,
+              },
+              { onConflict: 'id' }
+            );
+
+            const entryMode =
+              meta.entry_mode === 'direct_entry' ? 'direct_entry' : 'utme';
+            const rawDigits = String(meta.level ?? '').replace(/\D+/g, '');
+            let levelNum = rawDigits
+              ? Number.parseInt(rawDigits, 10)
+              : entryMode === 'direct_entry'
+                ? 200
+                : 100;
+            if (entryMode === 'direct_entry' && levelNum < 200) levelNum = 200;
+
+            const studentPayload = {
+              user_id: user.id,
+              matric_no: normalizeMatric(meta.matric_no),
+              programme:
+                typeof meta.programme === 'string' && meta.programme.trim()
+                  ? meta.programme.trim()
+                  : dept.name,
+              level: levelNum,
+              admission_session:
+                typeof meta.admission_session === 'string' &&
+                /^\d{4}\/\d{4}$/.test(meta.admission_session)
+                  ? meta.admission_session
+                  : '2026/2027',
+            };
+
+            const { error: spErr } = await service
+              .from('student_profiles')
+              .upsert({ ...studentPayload, entry_mode: entryMode }, { onConflict: 'user_id' });
+            if (spErr) {
+              await service
+                .from('student_profiles')
+                .upsert(studentPayload as never, { onConflict: 'user_id' });
+            }
+
+            const reloaded = await service
+              .from('profiles')
+              .select('*')
+              .eq('id', user.id)
+              .maybeSingle();
+            baseProfile = reloaded.data;
+          }
         }
       }
     }
-  }
 
-  if (!baseProfile) {
-    return {
-      authenticated: true,
-      incomplete: true,
-      profileErrorMessage: profileError?.message,
-    };
-  }
+    if (!baseProfile) {
+      return {
+        authenticated: true,
+        incomplete: true,
+        profileErrorMessage: profileError?.message,
+      };
+    }
 
-  const rawProfile = baseProfile as RawProfileRow;
-  const reader = service ?? supabase;
+    const rawProfile = baseProfile as RawProfileRow;
+    const reader = service ?? supabase;
 
-  const [deptRes, facultyRes, studentRes, notifRes, unreadMsgRes] = await Promise.all([
-    rawProfile.department_id
-      ? reader
-          .from('departments')
-          .select('name')
-          .eq('id', rawProfile.department_id)
-          .maybeSingle()
-      : Promise.resolve({ data: null }),
-    rawProfile.faculty_id
-      ? reader
-          .from('faculties')
-          .select('name')
-          .eq('id', rawProfile.faculty_id)
-          .maybeSingle()
-      : Promise.resolve({ data: null }),
-    rawProfile.role === 'student'
-      ? (async () => {
-          const full = await reader
-            .from('student_profiles')
-            .select(
-              'matric_no, programme, level, admission_session, entry_mode, assigned_advisor_id, required_credits'
-            )
-            .eq('user_id', user.id)
-            .maybeSingle();
-          if (!full.error) return full;
-          const legacy = await reader
-            .from('student_profiles')
-            .select('matric_no, programme, level, admission_session')
-            .eq('user_id', user.id)
-            .maybeSingle();
-          return {
-            data: legacy.data
-              ? {
-                  ...legacy.data,
-                  entry_mode: 'utme' as const,
-                  assigned_advisor_id: null,
-                  required_credits: 120,
-                }
-              : null,
-          };
-        })()
-      : Promise.resolve({ data: null }),
-    reader
-      .from('notifications')
-      .select('id, kind, title, body, href, read_at, created_at')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false })
-      .limit(20)
-      .then((res) => (res.error ? { data: [] } : res)),
-    reader
-      .from('messages')
-      .select('id', { count: 'exact', head: true })
-      .eq('recipient_id', user.id)
-      .is('read_at', null)
-      .then((res) => (res.error ? { count: 0 } : res)),
-  ]);
-
-  let assignedAdvisor: AdvisorSummary | null = null;
-  if (rawProfile.role === 'student' && studentRes.data) {
-    const resolved = await resolveAssignedAdvisorForStudent(
-      reader,
-      user.id,
-      rawProfile.department_id,
-      studentRes.data.programme,
-      studentRes.data.admission_session,
-      studentRes.data.level,
-      studentRes.data.assigned_advisor_id
-    );
-    assignedAdvisor = resolved.summary;
-  }
-
-  let assignedCohorts: CohortAssignmentSummary[] = [];
-  let assignedStudentsCount = 0;
-
-  if (rawProfile.role === 'lecturer') {
-    const [{ data: assignments }, { data: explicitStudents }] = await Promise.all([
+    const [deptRes, facultyRes, studentRes, notifRes, unreadMsgRes] = await Promise.all([
+      rawProfile.department_id
+        ? reader
+            .from('departments')
+            .select('name')
+            .eq('id', rawProfile.department_id)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      rawProfile.faculty_id
+        ? reader
+            .from('faculties')
+            .select('name')
+            .eq('id', rawProfile.faculty_id)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      rawProfile.role === 'student'
+        ? (async () => {
+            const full = await reader
+              .from('student_profiles')
+              .select(
+                'matric_no, programme, level, admission_session, entry_mode, assigned_advisor_id, required_credits'
+              )
+              .eq('user_id', user.id)
+              .maybeSingle();
+            if (!full.error) return full;
+            const legacy = await reader
+              .from('student_profiles')
+              .select('matric_no, programme, level, admission_session')
+              .eq('user_id', user.id)
+              .maybeSingle();
+            return {
+              data: legacy.data
+                ? {
+                    ...legacy.data,
+                    entry_mode: 'utme' as const,
+                    assigned_advisor_id: null,
+                    required_credits: 120,
+                  }
+                : null,
+            };
+          })()
+        : Promise.resolve({ data: null }),
       reader
-        .from('adviser_assignments')
-        .select('programme, admission_session, level, department_id')
-        .eq('lecturer_id', user.id)
-        .is('ends_at', null),
-      reader
-        .from('student_profiles')
-        .select('user_id, programme, admission_session, level')
-        .eq('assigned_advisor_id', user.id)
+        .from('notifications')
+        .select('id, kind, title, body, href, read_at, created_at')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(20)
         .then((res) => (res.error ? { data: [] } : res)),
+      reader
+        .from('messages')
+        .select('id', { count: 'exact', head: true })
+        .eq('recipient_id', user.id)
+        .is('read_at', null)
+        .then((res) => (res.error ? { count: 0 } : res)),
     ]);
 
-    const seenStudents = new Set<string>();
-    for (const s of explicitStudents ?? []) {
-      seenStudents.add(s.user_id);
+    let assignedAdvisor: AdvisorSummary | null = null;
+    if (rawProfile.role === 'student' && studentRes.data) {
+      const resolved = await resolveAssignedAdvisorForStudent(
+        reader,
+        rawProfile.department_id,
+        studentRes.data.level,
+        studentRes.data.assigned_advisor_id
+      );
+      assignedAdvisor = resolved.summary;
     }
 
-    for (const a of assignments ?? []) {
-      const { data: cohortStudents } = await reader
-        .from('student_profiles')
-        .select('user_id, assigned_advisor_id')
-        .eq('programme', a.programme)
-        .eq('admission_session', a.admission_session)
-        .eq('level', a.level);
+    let assignedCohorts: CohortAssignmentSummary[] = [];
+    let assignedStudentsCount = 0;
 
-      let cohortCount = 0;
-      for (const st of cohortStudents ?? []) {
-        if (!st.assigned_advisor_id || st.assigned_advisor_id === user.id) {
-          seenStudents.add(st.user_id);
-          cohortCount += 1;
+    if (rawProfile.role === 'lecturer') {
+      const [{ data: assignments }, { data: deptStudents }] = await Promise.all([
+        reader
+          .from('adviser_assignments')
+          .select('admission_session, level, department_id')
+          .eq('lecturer_id', user.id)
+          .is('ends_at', null),
+        rawProfile.department_id
+          ? reader
+              .from('profiles')
+              .select('id')
+              .eq('role', 'student')
+              .eq('department_id', rawProfile.department_id)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      const deptStudentIds = (deptStudents ?? []).map((d) => d.id);
+      const { data: deptAcademicRows } =
+        deptStudentIds.length > 0
+          ? await reader
+              .from('student_profiles')
+              .select('user_id, level, admission_session, assigned_advisor_id')
+              .in('user_id', deptStudentIds)
+          : { data: [] };
+
+      const assignedLevels = new Set((assignments ?? []).map((a) => a.level));
+      const levelCounts = new Map<number, { count: number; sessions: Set<string> }>();
+      const seenStudents = new Set<string>();
+
+      for (const st of deptAcademicRows ?? []) {
+        const matchesLevel = assignedLevels.has(st.level);
+        const matchesExplicit = st.assigned_advisor_id === user.id;
+        if (!matchesLevel && !matchesExplicit) continue;
+        seenStudents.add(st.user_id);
+
+        const bucket = levelCounts.get(st.level) ?? {
+          count: 0,
+          sessions: new Set<string>(),
+        };
+        bucket.count += 1;
+        if (st.admission_session) bucket.sessions.add(st.admission_session);
+        levelCounts.set(st.level, bucket);
+      }
+
+      for (const lvl of Array.from(assignedLevels)) {
+        if (!levelCounts.has(lvl)) {
+          const matchingAssignment = (assignments ?? []).find((a) => a.level === lvl);
+          levelCounts.set(lvl, {
+            count: 0,
+            sessions: new Set(
+              matchingAssignment?.admission_session
+                ? [matchingAssignment.admission_session]
+                : []
+            ),
+          });
         }
       }
-      assignedCohorts.push({
-        programme: a.programme,
-        admission_session: a.admission_session,
-        level: a.level,
-        student_count: cohortCount,
-      });
+
+      assignedCohorts = Array.from(levelCounts.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([level, info]) => ({
+          level,
+          admission_session:
+            Array.from(info.sessions).sort().join(', ') || 'All sessions',
+          student_count: info.count,
+        }));
+      assignedStudentsCount = seenStudents.size;
     }
-    assignedStudentsCount = seenStudents.size;
+
+    const notifications = (notifRes.data ?? []) as NotificationItem[];
+    const unreadNotificationsCount = notifications.filter((n) => !n.read_at).length;
+
+    const profile: Profile = {
+      full_name: rawProfile.full_name,
+      role: rawProfile.role,
+      email: rawProfile.email,
+      department: deptRes.data?.name ?? null,
+      faculty: facultyRes.data?.name ?? null,
+      matric_no: studentRes.data?.matric_no ?? null,
+      staff_id: rawProfile.staff_id,
+      level: studentRes.data?.level ? `${studentRes.data.level} Level` : null,
+      admission_session: studentRes.data?.admission_session ?? null,
+      entry_mode: studentRes.data?.entry_mode ?? null,
+      required_credits: studentRes.data?.required_credits ?? 120,
+      assigned_advisor: assignedAdvisor,
+      assigned_cohorts: assignedCohorts,
+      assigned_students_count: assignedStudentsCount,
+    };
+
+    return {
+      authenticated: true,
+      incomplete: false,
+      userId: user.id,
+      departmentId: rawProfile.department_id,
+      facultyId: rawProfile.faculty_id,
+      profile,
+      notifications,
+      unreadNotificationsCount,
+      unreadMessagesCount: unreadMsgRes.count ?? 0,
+      supabase,
+      reader,
+      service,
+    };
   }
-
-  const notifications = (notifRes.data ?? []) as NotificationItem[];
-  const unreadNotificationsCount = notifications.filter((n) => !n.read_at).length;
-
-  const profile: Profile = {
-    full_name: rawProfile.full_name,
-    role: rawProfile.role,
-    email: rawProfile.email,
-    department: deptRes.data?.name ?? null,
-    faculty: facultyRes.data?.name ?? null,
-    matric_no: studentRes.data?.matric_no ?? null,
-    staff_id: rawProfile.staff_id,
-    level: studentRes.data?.level ? `${studentRes.data.level} Level` : null,
-    admission_session: studentRes.data?.admission_session ?? null,
-    entry_mode: studentRes.data?.entry_mode ?? null,
-    access_code: rawProfile.access_code || deriveFallbackAccessCode(user.id),
-    required_credits: studentRes.data?.required_credits ?? 120,
-    assigned_advisor: assignedAdvisor,
-    assigned_cohorts: assignedCohorts,
-    assigned_students_count: assignedStudentsCount,
-  };
-
-  return {
-    authenticated: true,
-    incomplete: false,
-    userId: user.id,
-    departmentId: rawProfile.department_id,
-    facultyId: rawProfile.faculty_id,
-    profile,
-    notifications,
-    unreadNotificationsCount,
-    unreadMessagesCount: unreadMsgRes.count ?? 0,
-    supabase,
-    reader,
-    service,
-  };
-}
+);
 
 async function fetchCoursesForStudents(
   reader: AuthenticatedPortalContext['reader'],
@@ -587,36 +598,50 @@ export async function getScopedStudentIds(
     return [ctx.userId];
   }
 
+  // Admin must never see or inspect student results
+  if (ctx.profile.role === 'admin') {
+    return [];
+  }
+
   if (ctx.profile.role === 'lecturer') {
-    const ids = new Set<string>();
-    const [{ data: explicit }, { data: assignments }] = await Promise.all([
-      ctx.reader
-        .from('student_profiles')
-        .select('user_id')
-        .eq('assigned_advisor_id', ctx.userId)
-        .then((res) => (res.error ? { data: [] } : res)),
-      ctx.reader
-        .from('adviser_assignments')
-        .select('programme, admission_session, level')
-        .eq('lecturer_id', ctx.userId)
-        .is('ends_at', null),
-    ]);
+    const [{ data: assignments }, { data: deptStudents }, { data: explicitStudents }] =
+      await Promise.all([
+        ctx.reader
+          .from('adviser_assignments')
+          .select('level, department_id')
+          .eq('lecturer_id', ctx.userId)
+          .is('ends_at', null),
+        ctx.departmentId
+          ? ctx.reader
+              .from('profiles')
+              .select('id')
+              .eq('role', 'student')
+              .eq('department_id', ctx.departmentId)
+          : Promise.resolve({ data: [] }),
+        ctx.reader
+          .from('student_profiles')
+          .select('user_id')
+          .eq('assigned_advisor_id', ctx.userId)
+          .then((res) => (res.error ? { data: [] } : res)),
+      ]);
 
-    for (const s of explicit ?? []) ids.add(s.user_id);
+    const ids = new Set<string>((explicitStudents ?? []).map((s) => s.user_id));
+    const assignedLevels = new Set<number>((assignments ?? []).map((a) => a.level));
+    const deptIds = (deptStudents ?? []).map((d) => d.id);
 
-    for (const a of assignments ?? []) {
-      const { data: cohort } = await ctx.reader
+    if (assignedLevels.size > 0 && deptIds.length > 0) {
+      const { data: deptAcademicRows } = await ctx.reader
         .from('student_profiles')
-        .select('user_id, assigned_advisor_id')
-        .eq('programme', a.programme)
-        .eq('admission_session', a.admission_session)
-        .eq('level', a.level);
-      for (const st of cohort ?? []) {
-        if (!st.assigned_advisor_id || st.assigned_advisor_id === ctx.userId) {
+        .select('user_id, level')
+        .in('user_id', deptIds);
+
+      for (const st of deptAcademicRows ?? []) {
+        if (assignedLevels.has(st.level)) {
           ids.add(st.user_id);
         }
       }
     }
+
     return Array.from(ids);
   }
 
@@ -638,14 +663,6 @@ export async function getScopedStudentIds(
     return (data ?? []).map((r) => r.id);
   }
 
-  if (ctx.profile.role === 'admin') {
-    const { data } = await ctx.reader
-      .from('profiles')
-      .select('id')
-      .eq('role', 'student');
-    return (data ?? []).map((r) => r.id);
-  }
-
   return [];
 }
 
@@ -661,94 +678,94 @@ function getDeltaTone(delta: number | null): 'up' | 'down' | 'flat' {
   return delta > 0 ? 'up' : 'down';
 }
 
-export async function getDashboardKpis(
-  ctx: AuthenticatedPortalContext
-): Promise<KpiCard[]> {
-  if (ctx.profile.role === 'student') {
-    const map = await fetchCoursesForStudents(ctx.reader, [ctx.userId]);
-    const overview =
-      map.get(ctx.userId)?.overview ??
-      computeStudentAcademicOverview([], ctx.profile.required_credits, []);
-    const cgpa = overview.cgpa;
-    const classification = getDegreeClassification(cgpa);
-    const carryovers = overview.carryover_count;
-    const cgpaDeltaText = formatSignedDelta(overview.cgpa_delta, 'vs prior semester');
-    const lastGpaDeltaText = formatSignedDelta(
-      overview.last_semester_gpa_delta,
-      'vs previous term'
-    );
+function buildStudentKpis(
+  overview: StudentAcademicOverview
+): KpiCard[] {
+  const cgpa = overview.cgpa;
+  const classification = getDegreeClassification(cgpa);
+  const carryovers = overview.carryover_count;
+  const cgpaDeltaText = formatSignedDelta(overview.cgpa_delta, 'vs prior semester');
+  const lastGpaDeltaText = formatSignedDelta(
+    overview.last_semester_gpa_delta,
+    'vs previous term'
+  );
 
-    return [
-      {
-        label: 'CGPA',
-        value: cgpa !== null ? cgpa.toFixed(2) : '—',
-        badge: classification.label,
-        delta:
-          cgpaDeltaText ??
-          (cgpa !== null ? 'Initial semester recorded' : 'Awaiting first results'),
-        deltaTone: getDeltaTone(overview.cgpa_delta),
-        note: 'Nigerian 5.00 scale',
-        icon: 'award',
-        tone: classification.isAtRisk ? classification.tone : 'brand',
-      },
-      {
-        label: 'Last Semester GPA',
-        value:
-          overview.last_semester_gpa !== null
-            ? overview.last_semester_gpa.toFixed(2)
-            : '—',
-        badge: overview.last_semester_label ? 'Latest term' : null,
-        delta:
-          lastGpaDeltaText ??
-          (overview.last_semester_gpa !== null
-            ? 'Baseline semester GPA'
-            : 'No semester logged'),
-        deltaTone: getDeltaTone(overview.last_semester_gpa_delta),
-        note: overview.last_semester_label || 'Upload a result slip to track GPA',
-        icon: 'graduation',
-        tone:
-          overview.last_semester_gpa !== null && overview.last_semester_gpa < 2.4
-            ? 'warning'
-            : 'default',
-      },
-      {
-        label: 'Carryovers',
-        value: carryovers,
-        note: carryovers === 0 ? 'Clear academic standing' : 'Courses requiring retake',
-        icon: 'alert',
-        tone: carryovers > 0 ? 'danger' : 'brand',
-      },
-    ];
+  return [
+    {
+      label: 'CGPA',
+      value: cgpa !== null ? cgpa.toFixed(2) : '—',
+      badge: classification.label,
+      delta:
+        cgpaDeltaText ??
+        (cgpa !== null ? 'Initial semester recorded' : 'Awaiting first results'),
+      deltaTone: getDeltaTone(overview.cgpa_delta),
+      note: 'Nigerian 5.00 scale',
+      icon: 'award',
+      tone: classification.isAtRisk ? classification.tone : 'brand',
+    },
+    {
+      label: 'Last Semester GPA',
+      value:
+        overview.last_semester_gpa !== null
+          ? overview.last_semester_gpa.toFixed(2)
+          : '—',
+      badge: overview.last_semester_label ? 'Latest term' : null,
+      delta:
+        lastGpaDeltaText ??
+        (overview.last_semester_gpa !== null
+          ? 'Baseline semester GPA'
+          : 'No semester logged'),
+      deltaTone: getDeltaTone(overview.last_semester_gpa_delta),
+      note: overview.last_semester_label || 'Upload a result slip to track GPA',
+      icon: 'graduation',
+      tone:
+        overview.last_semester_gpa !== null && overview.last_semester_gpa < 2.4
+          ? 'warning'
+          : 'default',
+    },
+    {
+      label: 'Carryovers',
+      value: carryovers,
+      note: carryovers === 0 ? 'Clear academic standing' : 'Courses requiring retake',
+      icon: 'alert',
+      tone: carryovers > 0 ? 'danger' : 'brand',
+    },
+  ];
+}
+
+function buildCohortKpis(
+  role: 'lecturer' | 'hod' | 'dean',
+  profile: Profile,
+  cohortResults: CohortStudentResultSummary[],
+  activeAdvisorsCount: number
+): KpiCard[] {
+  let withCarryovers = 0;
+  let atRiskCount = 0;
+  let cgpaSum = 0;
+  let cgpaCount = 0;
+
+  for (const entry of cohortResults) {
+    if (entry.carryovers > 0) withCarryovers += 1;
+    if (entry.is_at_risk) atRiskCount += 1;
+    if (entry.cgpa !== null) {
+      cgpaSum += entry.cgpa;
+      cgpaCount += 1;
+    }
   }
 
-  if (ctx.profile.role === 'lecturer') {
-    const studentIds = await getScopedStudentIds(ctx);
-    const map = await fetchCoursesForStudents(ctx.reader, studentIds);
-    let withCarryovers = 0;
-    let atRiskCount = 0;
-    let cgpaSum = 0;
-    let cgpaCount = 0;
+  const avgCgpa = cgpaCount > 0 ? (cgpaSum / cgpaCount).toFixed(2) : '—';
+  const avgClass =
+    cgpaCount > 0 ? getDegreeClassification(cgpaSum / cgpaCount).label : null;
 
-    for (const entry of map.values()) {
-      if (entry.overview.carryover_count > 0) withCarryovers += 1;
-      if (entry.overview.is_at_risk) atRiskCount += 1;
-      if (entry.overview.cgpa !== null) {
-        cgpaSum += entry.overview.cgpa;
-        cgpaCount += 1;
-      }
-    }
-
-    const avgCgpa = cgpaCount > 0 ? (cgpaSum / cgpaCount).toFixed(2) : '—';
-    const avgClass =
-      cgpaCount > 0 ? getDegreeClassification(cgpaSum / cgpaCount).label : null;
+  if (role === 'lecturer') {
     return [
       {
         label: 'Assigned Students',
-        value: studentIds.length,
+        value: cohortResults.length,
         note:
-          ctx.profile.assigned_cohorts && ctx.profile.assigned_cohorts.length > 0
-            ? `${ctx.profile.assigned_cohorts.length} active cohort(s)`
-            : 'Active advising cohort',
+          profile.assigned_cohorts && profile.assigned_cohorts.length > 0
+            ? `${profile.assigned_cohorts.map((c) => `${c.level}L`).join(', ')} cohort(s)`
+            : 'Active level cohort',
         icon: 'users',
         tone: 'brand',
       },
@@ -774,36 +791,12 @@ export async function getDashboardKpis(
     ];
   }
 
-  if (ctx.profile.role === 'hod') {
-    const studentIds = await getScopedStudentIds(ctx);
-    const [map, advisorsRes] = await Promise.all([
-      fetchCoursesForStudents(ctx.reader, studentIds),
-      ctx.departmentId
-        ? ctx.reader
-            .from('adviser_assignments')
-            .select('lecturer_id')
-            .eq('department_id', ctx.departmentId)
-            .is('ends_at', null)
-        : Promise.resolve({ data: [] }),
-    ]);
-
-    let atRiskCount = 0;
-    let cgpaSum = 0;
-    let cgpaCount = 0;
-    for (const entry of map.values()) {
-      if (entry.overview.is_at_risk) atRiskCount += 1;
-      if (entry.overview.cgpa !== null) {
-        cgpaSum += entry.overview.cgpa;
-        cgpaCount += 1;
-      }
-    }
-    const activeAdvisors = new Set((advisorsRes.data ?? []).map((a) => a.lecturer_id)).size;
-
+  if (role === 'hod') {
     return [
       {
         label: 'Department Students',
-        value: studentIds.length,
-        note: `${activeAdvisors} active level advisor(s)`,
+        value: cohortResults.length,
+        note: `${activeAdvisorsCount} active level advisor(s)`,
         icon: 'users',
         tone: 'brand',
       },
@@ -819,8 +812,8 @@ export async function getDashboardKpis(
       },
       {
         label: 'Department Avg. CGPA',
-        value: cgpaCount > 0 ? (cgpaSum / cgpaCount).toFixed(2) : '—',
-        badge: cgpaCount > 0 ? getDegreeClassification(cgpaSum / cgpaCount).label : null,
+        value: avgCgpa,
+        badge: avgClass,
         note: cgpaCount > 0 ? `Across ${cgpaCount} graded student(s)` : 'Awaiting graded results',
         icon: 'graduation',
         tone: 'default',
@@ -828,56 +821,46 @@ export async function getDashboardKpis(
     ];
   }
 
-  if (ctx.profile.role === 'dean') {
-    const studentIds = await getScopedStudentIds(ctx);
-    const map = await fetchCoursesForStudents(ctx.reader, studentIds);
+  return [
+    {
+      label: 'Faculty Students',
+      value: cohortResults.length,
+      note: profile.faculty || 'Faculty-wide enrollment',
+      icon: 'users',
+      tone: 'brand',
+    },
+    {
+      label: 'At-Risk Students (< 2.40)',
+      value: atRiskCount,
+      note: 'Below Second Class Lower standing',
+      icon: 'alert',
+      tone: atRiskCount > 0 ? 'danger' : 'brand',
+    },
+    {
+      label: 'Faculty Avg. CGPA',
+      value: avgCgpa,
+      badge: avgClass,
+      note: cgpaCount > 0 ? `Across ${cgpaCount} graded student(s)` : 'Awaiting graded results',
+      icon: 'award',
+      tone: 'default',
+    },
+  ];
+}
 
-    let atRiskCount = 0;
-    let cgpaSum = 0;
-    let cgpaCount = 0;
-    for (const entry of map.values()) {
-      if (entry.overview.is_at_risk) atRiskCount += 1;
-      if (entry.overview.cgpa !== null) {
-        cgpaSum += entry.overview.cgpa;
-        cgpaCount += 1;
-      }
-    }
-
-    return [
-      {
-        label: 'Faculty Students',
-        value: studentIds.length,
-        note: ctx.profile.faculty || 'Faculty-wide enrollment',
-        icon: 'users',
-        tone: 'brand',
-      },
-      {
-        label: 'At-Risk Students (< 2.40)',
-        value: atRiskCount,
-        note: 'Below Second Class Lower standing',
-        icon: 'alert',
-        tone: atRiskCount > 0 ? 'danger' : 'brand',
-      },
-      {
-        label: 'Faculty Avg. CGPA',
-        value: cgpaCount > 0 ? (cgpaSum / cgpaCount).toFixed(2) : '—',
-        badge: cgpaCount > 0 ? getDegreeClassification(cgpaSum / cgpaCount).label : null,
-        note: cgpaCount > 0 ? `Across ${cgpaCount} graded student(s)` : 'Awaiting graded results',
-        icon: 'award',
-        tone: 'default',
-      },
-    ];
-  }
-
-  // Admin KPIs
-  const [usersRes, resetsRes, submissionsRes] = await Promise.all([
+export async function getAdminKpis(
+  ctx: AuthenticatedPortalContext
+): Promise<KpiCard[]> {
+  const [usersRes, staffRes, resetsRes] = await Promise.all([
     ctx.reader.from('profiles').select('id', { count: 'exact', head: true }),
+    ctx.reader
+      .from('profiles')
+      .select('id', { count: 'exact', head: true })
+      .in('role', ['lecturer', 'hod', 'dean', 'admin']),
     ctx.reader
       .from('password_reset_requests')
       .select('id', { count: 'exact', head: true })
       .eq('status', 'pending')
       .then((res) => (res.error ? { count: 0 } : res)),
-    ctx.reader.from('result_submissions').select('id', { count: 'exact', head: true }),
   ]);
 
   return [
@@ -889,18 +872,18 @@ export async function getDashboardKpis(
       tone: 'brand',
     },
     {
-      label: 'Pending Password Resets',
-      value: resetsRes.count ?? 0,
-      note: 'Manage queue in Profile / Settings',
-      icon: 'lock',
-      tone: (resetsRes.count ?? 0) > 0 ? 'warning' : 'default',
+      label: 'Academic & Portal Staff',
+      value: staffRes.count ?? 0,
+      note: 'Manage accounts in Staff console',
+      icon: 'shield',
+      tone: 'default',
     },
     {
-      label: 'Verified Result Slips',
-      value: submissionsRes.count ?? 0,
-      note: 'OCR-verified submissions',
-      icon: 'fileText',
-      tone: 'default',
+      label: 'Pending Password Resets',
+      value: resetsRes.count ?? 0,
+      note: 'Resolve in Profile / Settings',
+      icon: 'lock',
+      tone: (resetsRes.count ?? 0) > 0 ? 'warning' : 'default',
     },
   ];
 }
@@ -911,6 +894,10 @@ export async function getResultsPageData(
   studentOverview: StudentAcademicOverview | null;
   cohortResults: CohortStudentResultSummary[];
 }> {
+  if (ctx.profile.role === 'admin') {
+    return { studentOverview: null, cohortResults: [] };
+  }
+
   if (ctx.profile.role === 'student') {
     const map = await fetchCoursesForStudents(ctx.reader, [ctx.userId]);
     const overview =
@@ -992,7 +979,7 @@ export async function resolveAdvisorIdForStudent(
   const [{ data: sp }, { data: prof }] = await Promise.all([
     ctx.reader
       .from('student_profiles')
-      .select('programme, admission_session, level, assigned_advisor_id')
+      .select('level, assigned_advisor_id')
       .eq('user_id', studentId)
       .maybeSingle()
       .then((res) => (res.error ? { data: null } : res)),
@@ -1006,10 +993,7 @@ export async function resolveAdvisorIdForStudent(
   if (!sp) return null;
   const resolved = await resolveAssignedAdvisorForStudent(
     ctx.reader,
-    studentId,
     prof?.department_id ?? ctx.departmentId,
-    sp.programme,
-    sp.admission_session,
     sp.level,
     sp.assigned_advisor_id
   );
@@ -1019,6 +1003,10 @@ export async function resolveAdvisorIdForStudent(
 export async function getAdvisingMeetings(
   ctx: AuthenticatedPortalContext
 ): Promise<AdvisingMeeting[]> {
+  if (ctx.profile.role === 'admin') {
+    return [];
+  }
+
   const query =
     ctx.profile.role === 'student'
       ? ctx.reader
@@ -1099,6 +1087,189 @@ export async function getAdvisingMeetings(
   }));
 }
 
+export async function getHodCohortManagementData(
+  ctx: AuthenticatedPortalContext
+): Promise<{
+  levels: CohortLevelRow[];
+  advisors: CohortAdvisorOption[];
+  departmentName: string | null;
+}> {
+  if (ctx.profile.role !== 'hod' || !ctx.departmentId) {
+    return {
+      levels: [],
+      advisors: [],
+      departmentName: ctx.profile.department,
+    };
+  }
+
+  const [studentsRes, advisorsRes, assignmentsRes] = await Promise.all([
+    ctx.reader
+      .from('profiles')
+      .select('id')
+      .eq('role', 'student')
+      .eq('department_id', ctx.departmentId),
+    ctx.reader
+      .from('profiles')
+      .select('id, full_name, staff_id, email, role')
+      .eq('department_id', ctx.departmentId)
+      .in('role', ['lecturer', 'hod']),
+    ctx.reader
+      .from('adviser_assignments')
+      .select('lecturer_id, level, admission_session, starts_at')
+      .eq('department_id', ctx.departmentId)
+      .is('ends_at', null)
+      .order('starts_at', { ascending: false }),
+  ]);
+
+  const studentIds = (studentsRes.data ?? []).map((s) => s.id);
+  const { data: studentRows } =
+    studentIds.length > 0
+      ? await ctx.reader
+          .from('student_profiles')
+          .select('user_id, level, admission_session, assigned_advisor_id')
+          .in('user_id', studentIds)
+      : { data: [] };
+
+  const advisorMap = new Map(
+    (advisorsRes.data ?? []).map((a) => [a.id, a])
+  );
+
+  // Map active assignment by level
+  const levelAdvisorId = new Map<number, string>();
+  for (const a of assignmentsRes.data ?? []) {
+    if (!levelAdvisorId.has(a.level)) {
+      levelAdvisorId.set(a.level, a.lecturer_id);
+    }
+  }
+
+  // Group all department students by level
+  const levelBuckets = new Map<
+    number,
+    { count: number; sessions: Set<string>; explicitAdvisors: Set<string> }
+  >();
+  for (const baseLevel of [100, 200, 300, 400, 500]) {
+    levelBuckets.set(baseLevel, {
+      count: 0,
+      sessions: new Set<string>(),
+      explicitAdvisors: new Set<string>(),
+    });
+  }
+
+  for (const st of studentRows ?? []) {
+    const bucket = levelBuckets.get(st.level) ?? {
+      count: 0,
+      sessions: new Set<string>(),
+      explicitAdvisors: new Set<string>(),
+    };
+    bucket.count += 1;
+    if (st.admission_session) bucket.sessions.add(st.admission_session);
+    if (st.assigned_advisor_id) bucket.explicitAdvisors.add(st.assigned_advisor_id);
+    levelBuckets.set(st.level, bucket);
+
+    if (!levelAdvisorId.has(st.level) && st.assigned_advisor_id) {
+      levelAdvisorId.set(st.level, st.assigned_advisor_id);
+    }
+  }
+
+  const advisorStudentCounts = new Map<string, number>();
+  const advisorAssignedLevels = new Map<string, number[]>();
+
+  const levels: CohortLevelRow[] = Array.from(levelBuckets.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([level, bucket]) => {
+      const advId = levelAdvisorId.get(level) ?? null;
+      const adv = advId ? advisorMap.get(advId) : undefined;
+      if (advId) {
+        advisorStudentCounts.set(
+          advId,
+          (advisorStudentCounts.get(advId) ?? 0) + bucket.count
+        );
+        const existingLevels = advisorAssignedLevels.get(advId) ?? [];
+        if (!existingLevels.includes(level)) existingLevels.push(level);
+        advisorAssignedLevels.set(advId, existingLevels);
+      }
+
+      return {
+        level,
+        student_count: bucket.count,
+        admission_sessions: Array.from(bucket.sessions).sort(),
+        current_advisor_id: adv?.id ?? null,
+        current_advisor_name: adv?.full_name ?? null,
+        current_advisor_staff_id: adv?.staff_id ?? null,
+      };
+    });
+
+  const advisors: CohortAdvisorOption[] = (advisorsRes.data ?? [])
+    .filter((a) => Boolean(a.staff_id))
+    .map((a) => ({
+      id: a.id,
+      staff_id: a.staff_id as string,
+      full_name: a.full_name,
+      role: a.role,
+      email: a.email,
+      department: ctx.profile.department,
+      assigned_levels: (advisorAssignedLevels.get(a.id) ?? []).sort((x, y) => x - y),
+      assigned_students: advisorStudentCounts.get(a.id) ?? 0,
+    }))
+    .sort((a, b) => a.full_name.localeCompare(b.full_name));
+
+  return {
+    levels,
+    advisors,
+    departmentName: ctx.profile.department,
+  };
+}
+
+export async function getAdminStaffManagementData(
+  ctx: AuthenticatedPortalContext
+): Promise<{
+  staff: StaffMemberRecord[];
+  faculties: FacultyOption[];
+  departments: DepartmentOption[];
+}> {
+  if (ctx.profile.role !== 'admin') {
+    return { staff: [], faculties: [], departments: [] };
+  }
+
+  const [staffRes, deptsRes, facsRes] = await Promise.all([
+    ctx.reader
+      .from('profiles')
+      .select('id, full_name, email, staff_id, role, department_id, faculty_id, created_at')
+      .in('role', ['lecturer', 'hod', 'dean', 'admin'])
+      .order('created_at', { ascending: false }),
+    ctx.reader
+      .from('departments')
+      .select('id, name, code, faculty_id')
+      .order('name', { ascending: true }),
+    ctx.reader
+      .from('faculties')
+      .select('id, name')
+      .order('name', { ascending: true }),
+  ]);
+
+  const deptMap = new Map((deptsRes.data ?? []).map((d) => [d.id, d.name]));
+  const facMap = new Map((facsRes.data ?? []).map((f) => [f.id, f.name]));
+
+  const staff: StaffMemberRecord[] = (staffRes.data ?? []).map((row) => ({
+    id: row.id,
+    full_name: row.full_name,
+    email: row.email || '',
+    staff_id: row.staff_id || '',
+    role: row.role as Exclude<Role, 'student'>,
+    department_id: row.department_id,
+    department_name: row.department_id ? deptMap.get(row.department_id) ?? null : null,
+    faculty_id: row.faculty_id,
+    faculty_name: row.faculty_id ? facMap.get(row.faculty_id) ?? null : null,
+    created_at: row.created_at,
+  }));
+
+  return {
+    staff,
+    faculties: facsRes.data ?? [],
+    departments: deptsRes.data ?? [],
+  };
+}
+
 export async function getDashboardOverviewData(
   ctx: AuthenticatedPortalContext
 ): Promise<{
@@ -1108,12 +1279,56 @@ export async function getDashboardOverviewData(
   cohortResults: CohortStudentResultSummary[];
   meetings: AdvisingMeeting[];
   advisingStudents: AdvisingStudentOption[];
+  hodCohorts: {
+    levels: CohortLevelRow[];
+    advisors: CohortAdvisorOption[];
+  } | null;
 }> {
-  const [kpis, resultsData, meetings] = await Promise.all([
-    getDashboardKpis(ctx),
+  if (ctx.profile.role === 'admin') {
+    const kpis = await getAdminKpis(ctx);
+    return {
+      kpis,
+      studentOverview: null,
+      atRiskStudents: [],
+      cohortResults: [],
+      meetings: [],
+      advisingStudents: [],
+      hodCohorts: null,
+    };
+  }
+
+  const [resultsData, meetings, activeAdvisorsRes, hodCohortData] = await Promise.all([
     getResultsPageData(ctx),
     getAdvisingMeetings(ctx),
+    ctx.profile.role === 'hod' && ctx.departmentId
+      ? ctx.reader
+          .from('adviser_assignments')
+          .select('lecturer_id')
+          .eq('department_id', ctx.departmentId)
+          .is('ends_at', null)
+      : Promise.resolve({ data: [] }),
+    ctx.profile.role === 'hod'
+      ? getHodCohortManagementData(ctx)
+      : Promise.resolve(null),
   ]);
+
+  let kpis: KpiCard[];
+  if (ctx.profile.role === 'student') {
+    kpis = buildStudentKpis(
+      resultsData.studentOverview ??
+        computeStudentAcademicOverview([], ctx.profile.required_credits, [])
+    );
+  } else {
+    const activeAdvisorsCount = new Set(
+      (activeAdvisorsRes.data ?? []).map((a) => a.lecturer_id)
+    ).size;
+    kpis = buildCohortKpis(
+      ctx.profile.role as 'lecturer' | 'hod' | 'dean',
+      ctx.profile,
+      resultsData.cohortResults,
+      activeAdvisorsCount
+    );
+  }
 
   const atRiskStudents: AtRiskStudentAlert[] = resultsData.cohortResults
     .filter((s): s is CohortStudentResultSummary & { cgpa: number } =>
@@ -1151,6 +1366,9 @@ export async function getDashboardOverviewData(
     cohortResults: resultsData.cohortResults,
     meetings,
     advisingStudents,
+    hodCohorts: hodCohortData
+      ? { levels: hodCohortData.levels, advisors: hodCohortData.advisors }
+      : null,
   };
 }
 
@@ -1204,124 +1422,187 @@ export async function ensureActiveStudentAdvisorChat(
   return created?.id ?? null;
 }
 
-async function ensureScopedStaffChat(
-  ctx: AuthenticatedPortalContext,
-  userA: string,
-  userB: string
-): Promise<void> {
-  if (userA === userB) return;
-  const writer = ctx.service ?? ctx.supabase;
-  const { data: existing } = await writer
-    .from('chats')
-    .select('id')
-    .or(
-      `and(student_id.eq.${userA},advisor_id.eq.${userB}),and(student_id.eq.${userB},advisor_id.eq.${userA})`
-    )
-    .eq('status', 'active')
-    .limit(1)
-    .maybeSingle();
-
-  if (existing?.id) return;
-
-  await writer.from('chats').insert({
-    student_id: userA,
-    advisor_id: userB,
-    chat_kind: 'staff',
-    status: 'active',
-  });
-}
-
 export async function getMessagesThreads(
   ctx: AuthenticatedPortalContext
 ): Promise<{
   activeChats: ChatThread[];
   archivedChats: ChatThread[];
 }> {
+  const writer = ctx.service ?? ctx.supabase;
+
+  // Load current chats once first to avoid O(N) ensure queries
+  const { data: initialChats } = await ctx.reader
+    .from('chats')
+    .select('id, student_id, advisor_id, chat_kind, status, archived_at, archived_reason, updated_at')
+    .or(`student_id.eq.${ctx.userId},advisor_id.eq.${ctx.userId}`)
+    .order('updated_at', { ascending: false });
+
+  let chatRows = initialChats ?? [];
+  let createdAny = false;
+
   if (ctx.profile.role === 'student') {
     const { data: sp } = await ctx.reader
       .from('student_profiles')
-      .select('programme, level, admission_session, assigned_advisor_id')
+      .select('level, assigned_advisor_id')
       .eq('user_id', ctx.userId)
       .maybeSingle();
 
     if (sp) {
       const resolved = await resolveAssignedAdvisorForStudent(
         ctx.reader,
-        ctx.userId,
         ctx.departmentId,
-        sp.programme,
-        sp.admission_session,
         sp.level,
         sp.assigned_advisor_id
       );
       if (resolved.advisorId) {
-        await ensureActiveStudentAdvisorChat(ctx, ctx.userId, resolved.advisorId);
+        const hasMatch = chatRows.some(
+          (c) => c.status === 'active' && c.advisor_id === resolved.advisorId
+        );
+        if (!hasMatch) {
+          await ensureActiveStudentAdvisorChat(ctx, ctx.userId, resolved.advisorId);
+          createdAny = true;
+        }
       }
     }
-  } else if (ctx.profile.role === 'lecturer') {
-    const studentIds = await getScopedStudentIds(ctx);
-    for (const sid of studentIds) {
-      await ensureActiveStudentAdvisorChat(ctx, sid, ctx.userId);
-    }
-    if (ctx.departmentId) {
+  } else {
+    const activePartnerIds = new Set(
+      chatRows
+        .filter((c) => c.status === 'active')
+        .map((c) => (c.student_id === ctx.userId ? c.advisor_id : c.student_id))
+    );
+
+    const inserts: Array<{
+      student_id: string;
+      advisor_id: string;
+      chat_kind: 'student_advisor' | 'staff';
+      status: 'active';
+    }> = [];
+
+    if (ctx.profile.role === 'lecturer') {
+      const [studentIds, hodRes] = await Promise.all([
+        getScopedStudentIds(ctx),
+        ctx.departmentId
+          ? ctx.reader
+              .from('profiles')
+              .select('id')
+              .eq('role', 'hod')
+              .eq('department_id', ctx.departmentId)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      // Archive any conflicting active student_advisor threads and create missing ones in batch
+      const missingStudents = studentIds.filter((sid) => !activePartnerIds.has(sid));
+      if (missingStudents.length > 0) {
+        await writer
+          .from('chats')
+          .update({
+            status: 'archived',
+            archived_at: new Date().toISOString(),
+            archived_reason: 'Level advisor changed',
+          })
+          .in('student_id', missingStudents)
+          .eq('chat_kind', 'student_advisor')
+          .eq('status', 'active')
+          .neq('advisor_id', ctx.userId);
+
+        for (const sid of missingStudents) {
+          inserts.push({
+            student_id: sid,
+            advisor_id: ctx.userId,
+            chat_kind: 'student_advisor',
+            status: 'active',
+          });
+        }
+      }
+
+      for (const h of hodRes.data ?? []) {
+        if (h.id !== ctx.userId && !activePartnerIds.has(h.id)) {
+          inserts.push({
+            student_id: ctx.userId,
+            advisor_id: h.id,
+            chat_kind: 'staff',
+            status: 'active',
+          });
+        }
+      }
+    } else if (ctx.profile.role === 'hod') {
+      const [{ data: deptStaff }, { data: deans }] = await Promise.all([
+        ctx.departmentId
+          ? ctx.reader
+              .from('profiles')
+              .select('id')
+              .eq('department_id', ctx.departmentId)
+              .eq('role', 'lecturer')
+          : Promise.resolve({ data: [] }),
+        ctx.facultyId
+          ? ctx.reader
+              .from('profiles')
+              .select('id')
+              .eq('faculty_id', ctx.facultyId)
+              .eq('role', 'dean')
+          : Promise.resolve({ data: [] }),
+      ]);
+      for (const peer of [...(deptStaff ?? []), ...(deans ?? [])]) {
+        if (peer.id !== ctx.userId && !activePartnerIds.has(peer.id)) {
+          inserts.push({
+            student_id: ctx.userId,
+            advisor_id: peer.id,
+            chat_kind: 'staff',
+            status: 'active',
+          });
+        }
+      }
+    } else if (ctx.profile.role === 'dean' && ctx.facultyId) {
       const { data: hods } = await ctx.reader
         .from('profiles')
         .select('id')
-        .eq('role', 'hod')
-        .eq('department_id', ctx.departmentId);
+        .eq('faculty_id', ctx.facultyId)
+        .eq('role', 'hod');
       for (const h of hods ?? []) {
-        await ensureScopedStaffChat(ctx, ctx.userId, h.id);
+        if (h.id !== ctx.userId && !activePartnerIds.has(h.id)) {
+          inserts.push({
+            student_id: ctx.userId,
+            advisor_id: h.id,
+            chat_kind: 'staff',
+            status: 'active',
+          });
+        }
+      }
+    } else if (ctx.profile.role === 'admin') {
+      const { data: staff } = await ctx.reader
+        .from('profiles')
+        .select('id')
+        .neq('id', ctx.userId)
+        .in('role', ['dean', 'hod', 'lecturer'])
+        .limit(25);
+      for (const s of staff ?? []) {
+        if (!activePartnerIds.has(s.id)) {
+          inserts.push({
+            student_id: ctx.userId,
+            advisor_id: s.id,
+            chat_kind: 'staff',
+            status: 'active',
+          });
+        }
       }
     }
-  } else if (ctx.profile.role === 'hod') {
-    const [{ data: deptStaff }, { data: deans }] = await Promise.all([
-      ctx.departmentId
-        ? ctx.reader
-            .from('profiles')
-            .select('id')
-            .eq('department_id', ctx.departmentId)
-            .in('role', ['lecturer'])
-        : Promise.resolve({ data: [] }),
-      ctx.facultyId
-        ? ctx.reader
-            .from('profiles')
-            .select('id')
-            .eq('faculty_id', ctx.facultyId)
-            .eq('role', 'dean')
-        : Promise.resolve({ data: [] }),
-    ]);
-    for (const peer of [...(deptStaff ?? []), ...(deans ?? [])]) {
-      await ensureScopedStaffChat(ctx, ctx.userId, peer.id);
-    }
-  } else if (ctx.profile.role === 'dean' && ctx.facultyId) {
-    const { data: hods } = await ctx.reader
-      .from('profiles')
-      .select('id')
-      .eq('faculty_id', ctx.facultyId)
-      .eq('role', 'hod');
-    for (const h of hods ?? []) {
-      await ensureScopedStaffChat(ctx, ctx.userId, h.id);
-    }
-  } else if (ctx.profile.role === 'admin') {
-    const { data: staff } = await ctx.reader
-      .from('profiles')
-      .select('id')
-      .neq('id', ctx.userId)
-      .in('role', ['dean', 'hod', 'lecturer'])
-      .limit(25);
-    for (const s of staff ?? []) {
-      await ensureScopedStaffChat(ctx, ctx.userId, s.id);
+
+    if (inserts.length > 0) {
+      await writer.from('chats').insert(inserts);
+      createdAny = true;
     }
   }
 
-  // Load chats involving current user
-  const { data: chatRows, error: chatsErr } = await ctx.reader
-    .from('chats')
-    .select('id, student_id, advisor_id, status, archived_at, archived_reason, updated_at')
-    .or(`student_id.eq.${ctx.userId},advisor_id.eq.${ctx.userId}`)
-    .order('updated_at', { ascending: false });
+  if (createdAny) {
+    const { data: reloadedChats } = await ctx.reader
+      .from('chats')
+      .select('id, student_id, advisor_id, chat_kind, status, archived_at, archived_reason, updated_at')
+      .or(`student_id.eq.${ctx.userId},advisor_id.eq.${ctx.userId}`)
+      .order('updated_at', { ascending: false });
+    chatRows = reloadedChats ?? chatRows;
+  }
 
-  if (chatsErr || !chatRows) {
+  if (chatRows.length === 0) {
     return { activeChats: [], archivedChats: [] };
   }
 
@@ -1347,16 +1628,14 @@ export async function getMessagesThreads(
         : Promise.resolve({ data: [] }),
       ctx.reader.from('departments').select('id, name'),
       ctx.reader.from('faculties').select('id, name'),
-      chatRows.length > 0
-        ? ctx.reader
-            .from('messages')
-            .select('id, chat_id, sender_id, recipient_id, body, created_at, read_at')
-            .in(
-              'chat_id',
-              chatRows.map((c) => c.id)
-            )
-            .order('created_at', { ascending: true })
-        : Promise.resolve({ data: [] }),
+      ctx.reader
+        .from('messages')
+        .select('id, chat_id, sender_id, recipient_id, body, created_at, read_at')
+        .in(
+          'chat_id',
+          chatRows.map((c) => c.id)
+        )
+        .order('created_at', { ascending: true }),
     ]);
 
   const deptNameMap = new Map((deptsRes.data ?? []).map((d) => [d.id, d.name]));

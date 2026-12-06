@@ -15,6 +15,9 @@ export default async function ResultsPage() {
   if (ctx.incomplete) {
     return null;
   }
+  if (ctx.profile.role === 'admin') {
+    redirect('/dashboard/staff');
+  }
 
   const data = await getResultsPageData(ctx);
   return (

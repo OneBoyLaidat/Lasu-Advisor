@@ -3,7 +3,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { formatEntryMode, SECURITY_QUESTIONS } from '@/lib/academic';
 import { createClient } from '@/lib/supabase/browser';
-import type { NotificationItem, Profile } from '@/lib/types';
+import type {
+  CohortAdvisorOption,
+  CohortLevelRow,
+  NotificationItem,
+  Profile,
+} from '@/lib/types';
+import { HodCohortManager } from './hod-cohort-manager';
 import { Icon } from './icons';
 
 type ResetRequestItem = {
@@ -15,45 +21,21 @@ type ResetRequestItem = {
   created_at: string;
 };
 
-type ReassignStudentRow = {
-  matric_no: string;
-  full_name: string;
-  programme: string;
-  level: number;
-  admission_session: string;
-  current_advisor_name: string | null;
-  current_advisor_staff_id: string | null;
-};
-
-type AdvisorOption = {
-  staff_id: string;
-  full_name: string;
-  role: string;
-  email: string | null;
-  department: string | null;
-  assigned_students: number;
-};
-
 export function ProfileView({
   profile,
   initialNotifications,
+  initialHodCohorts,
 }: {
   profile: Profile;
   initialNotifications: NotificationItem[];
+  initialHodCohorts?: {
+    levels: CohortLevelRow[];
+    advisors: CohortAdvisorOption[];
+  } | null;
 }) {
   const supabase = createClient();
 
-  // Access Code state (moved from Dashboard)
-  const [accessCode, setAccessCode] = useState(profile.access_code);
-  const [customCode, setCustomCode] = useState('');
-  const [copiedCode, setCopiedCode] = useState(false);
-  const [codeBusy, setCodeBusy] = useState(false);
-  const [codeStatus, setCodeStatus] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
-
-  // Account Recovery Setup state (moved from Dashboard)
+  // Account Recovery Setup state
   const [secQuestion, setSecQuestion] = useState<string>(SECURITY_QUESTIONS[0]);
   const [secAnswer, setSecAnswer] = useState('');
   const [secBusy, setSecBusy] = useState(false);
@@ -66,22 +48,6 @@ export function ProfileView({
   const [notifications, setNotifications] =
     useState<NotificationItem[]>(initialNotifications);
 
-  // HOD / Admin Advisor Reassignment state
-  const [reassignStudents, setReassignStudents] = useState<ReassignStudentRow[]>([]);
-  const [advisorOptions, setAdvisorOptions] = useState<AdvisorOption[]>([]);
-  const [reassignMode, setReassignMode] = useState<'student' | 'advisor_departure'>(
-    'student'
-  );
-  const [selectedMatric, setSelectedMatric] = useState('');
-  const [departingAdvisorStaffId, setDepartingAdvisorStaffId] = useState('');
-  const [newAdvisorStaffId, setNewAdvisorStaffId] = useState('');
-  const [reassignReason, setReassignReason] = useState('');
-  const [reassignBusy, setReassignBusy] = useState(false);
-  const [reassignStatus, setReassignStatus] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
-
   // Admin password reset queue state
   const [resetRequests, setResetRequests] = useState<ResetRequestItem[]>([]);
   const [tempPasswords, setTempPasswords] = useState<Record<string, string>>({});
@@ -89,29 +55,6 @@ export function ProfileView({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-
-  const loadReassignmentData = useCallback(async () => {
-    if (profile.role !== 'hod' && profile.role !== 'admin') return;
-    try {
-      const res = await fetch('/api/advisers/reassign', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        students?: ReassignStudentRow[];
-        advisors?: AdvisorOption[];
-      };
-      const st = data.students ?? [];
-      const adv = data.advisors ?? [];
-      setReassignStudents(st);
-      setAdvisorOptions(adv);
-      if (st.length > 0 && !selectedMatric) setSelectedMatric(st[0].matric_no);
-      if (adv.length > 0 && !newAdvisorStaffId) setNewAdvisorStaffId(adv[0].staff_id);
-      if (adv.length > 1 && !departingAdvisorStaffId) {
-        setDepartingAdvisorStaffId(adv[0].staff_id);
-      }
-    } catch {
-      // Ignore transient load error
-    }
-  }, [profile.role, selectedMatric, newAdvisorStaffId, departingAdvisorStaffId]);
 
   const loadResetRequests = useCallback(async () => {
     if (profile.role !== 'admin') return;
@@ -126,37 +69,8 @@ export function ProfileView({
   }, [profile.role]);
 
   useEffect(() => {
-    loadReassignmentData();
     loadResetRequests();
-  }, [loadReassignmentData, loadResetRequests]);
-
-  async function updateAccessCode(useCustom: boolean) {
-    setCodeStatus(null);
-    setCodeBusy(true);
-    try {
-      const res = await fetch('/api/portal/profile/access-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(useCustom ? { customCode } : {}),
-      });
-      const data = (await res.json()) as { access_code?: string; error?: string };
-      if (!res.ok || !data.access_code) {
-        setCodeStatus({
-          type: 'error',
-          text: data.error || 'Could not update access code.',
-        });
-        return;
-      }
-      setAccessCode(data.access_code);
-      setCustomCode('');
-      setCodeStatus({
-        type: 'success',
-        text: `Access code updated to ${data.access_code}.`,
-      });
-    } finally {
-      setCodeBusy(false);
-    }
-  }
+  }, [loadResetRequests]);
 
   async function saveSecurityQuestion(e: React.FormEvent) {
     e.preventDefault();
@@ -178,48 +92,6 @@ export function ProfileView({
       }
     } finally {
       setSecBusy(false);
-    }
-  }
-
-  async function submitReassignment(e: React.FormEvent) {
-    e.preventDefault();
-    setReassignStatus(null);
-    setReassignBusy(true);
-    try {
-      const res = await fetch('/api/advisers/reassign', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: reassignMode,
-          matricNo: reassignMode === 'student' ? selectedMatric : undefined,
-          fromAdvisorStaffId:
-            reassignMode === 'advisor_departure'
-              ? departingAdvisorStaffId
-              : undefined,
-          newAdvisorStaffId,
-          reason: reassignReason.trim() || undefined,
-        }),
-      });
-      const data = (await res.json()) as {
-        error?: string;
-        reassignedCount?: number;
-        newAdvisorName?: string;
-      };
-      if (!res.ok) {
-        setReassignStatus({
-          type: 'error',
-          text: data.error || 'Unable to complete advisor reassignment.',
-        });
-        return;
-      }
-      setReassignReason('');
-      setReassignStatus({
-        type: 'success',
-        text: `Reassigned ${data.reassignedCount ?? 1} student(s) to ${data.newAdvisorName}. Previous chat archived (read-only), new chat created, and notifications sent.`,
-      });
-      loadReassignmentData();
-    } finally {
-      setReassignBusy(false);
     }
   }
 
@@ -290,14 +162,14 @@ export function ProfileView({
           </span>
           <h1 className="dash-title">Profile &amp; settings</h1>
           <p className="dash-subtitle">
-            Manage your institutional details, personal access code, and
-            account recovery setup.
+            Manage your institutional details, notifications, and account
+            recovery setup.
           </p>
         </div>
       </header>
 
       <div className="profile-grid">
-        {/* Institutional Identity (Directory User ID removed completely) */}
+        {/* Institutional Identity */}
         <section className="card panel" aria-labelledby="profile-details-heading">
           <div className="panel-header">
             <div className="panel-title-wrap">
@@ -394,119 +266,24 @@ export function ProfileView({
                 <div className="cohort-pill-list">
                   {profile.assigned_cohorts.map((c) => (
                     <span
-                      key={`${c.programme}-${c.admission_session}-${c.level}`}
+                      key={`${c.level}-${c.admission_session}`}
                       className="badge-chip"
                     >
-                      {c.programme} · {c.level} Level ({c.admission_session}) ·{' '}
-                      {c.student_count} student{c.student_count === 1 ? '' : 's'}
+                      {c.level} Level ({c.admission_session}) · {c.student_count}{' '}
+                      student{c.student_count === 1 ? '' : 's'}
                     </span>
                   ))}
                 </div>
               ) : (
                 <span className="field-hint">
-                  Students assigned directly or by cohort appear here.
+                  Level cohorts assigned by your Head of Department appear here.
                 </span>
               )}
             </div>
           ) : null}
         </section>
 
-        {/* Access Code (moved here from Dashboard) */}
-        <section className="card panel" aria-labelledby="access-code-heading">
-          <div className="panel-header">
-            <div className="panel-title-wrap">
-              <div className="panel-icon">
-                <Icon name="shield" size={19} />
-              </div>
-              <div>
-                <h2 className="panel-title" id="access-code-heading">
-                  Access code
-                </h2>
-                <p className="panel-copy">
-                  Your personal portal verification code for advisor and office
-                  check-ins.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="access-code-banner">
-            <div>
-              <span>Current Access Code</span>
-              <strong className="mono">{accessCode}</strong>
-            </div>
-            <div className="access-code-actions">
-              <button
-                type="button"
-                className="ghost-button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(accessCode);
-                  setCopiedCode(true);
-                  setTimeout(() => setCopiedCode(false), 2000);
-                }}
-              >
-                <Icon name={copiedCode ? 'check' : 'copy'} size={14} />
-                <span>{copiedCode ? 'Copied' : 'Copy'}</span>
-              </button>
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={codeBusy}
-                onClick={() => updateAccessCode(false)}
-              >
-                <Icon name="refresh" size={14} />
-                <span>Rotate</span>
-              </button>
-            </div>
-          </div>
-
-          <form
-            className="message-form"
-            style={{ marginTop: 14 }}
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (customCode.trim()) updateAccessCode(true);
-            }}
-          >
-            <div className="field">
-              <label htmlFor="custom-access-code">Set custom access code</label>
-              <div className="access-code-input-row">
-                <input
-                  id="custom-access-code"
-                  type="text"
-                  className="mono"
-                  minLength={6}
-                  maxLength={24}
-                  value={customCode}
-                  onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. LASU-CSC2026"
-                />
-                <button
-                  type="submit"
-                  className="primary-button"
-                  disabled={codeBusy || customCode.trim().length < 6}
-                >
-                  Save code
-                </button>
-              </div>
-            </div>
-          </form>
-
-          {codeStatus ? (
-            <div
-              className={`notice ${codeStatus.type === 'error' ? 'error' : ''}`}
-              role={codeStatus.type === 'error' ? 'alert' : 'status'}
-            >
-              <Icon
-                name={codeStatus.type === 'error' ? 'alert' : 'checkCircle'}
-                size={16}
-              />
-              <span>{codeStatus.text}</span>
-            </div>
-          ) : null}
-        </section>
-
-        {/* Account Recovery Setup (moved here from Dashboard) */}
+        {/* Account Recovery Setup */}
         <section className="card panel" aria-labelledby="recovery-setup-heading">
           <div className="panel-header">
             <div className="panel-title-wrap">
@@ -581,7 +358,7 @@ export function ProfileView({
         </section>
 
         {/* In-App Notifications */}
-        <section className="card panel" aria-labelledby="notifications-heading">
+        <section className="card panel profile-span-full" aria-labelledby="notifications-heading">
           <div className="panel-header">
             <div className="panel-title-wrap">
               <div className="panel-icon">
@@ -592,7 +369,7 @@ export function ProfileView({
                   Notifications
                 </h2>
                 <p className="panel-copy">
-                  Advisor assignment updates and portal alerts.
+                  Advisor cohort updates, advising meetings, and portal alerts.
                 </p>
               </div>
             </div>
@@ -632,155 +409,16 @@ export function ProfileView({
           )}
         </section>
 
-        {/* HOD & Admin: Level Advisor Reassignment Flow */}
-        {profile.role === 'hod' || profile.role === 'admin' ? (
-          <section
-            className="card panel profile-span-full"
-            aria-labelledby="advisor-reassign-heading"
-          >
-            <div className="panel-header">
-              <div className="panel-title-wrap">
-                <div className="panel-icon">
-                  <Icon name="users" size={19} />
-                </div>
-                <div>
-                  <h2 className="panel-title" id="advisor-reassign-heading">
-                    Level advisor reassignment
-                  </h2>
-                  <p className="panel-copy">
-                    Change a student&apos;s level advisor or transfer an entire
-                    departing advisor&apos;s caseload. Former chats are archived
-                    read-only, new chats open automatically, and both parties
-                    are notified.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="segment" style={{ maxWidth: 420 }}>
-              <button
-                type="button"
-                className={reassignMode === 'student' ? 'active' : ''}
-                onClick={() => setReassignMode('student')}
-              >
-                Reassign student
-              </button>
-              <button
-                type="button"
-                className={reassignMode === 'advisor_departure' ? 'active' : ''}
-                onClick={() => setReassignMode('advisor_departure')}
-              >
-                Advisor departing
-              </button>
-            </div>
-
-            <form className="message-form" onSubmit={submitReassignment}>
-              <div className="form-grid-2">
-                {reassignMode === 'student' ? (
-                  <div className="field">
-                    <label htmlFor="reassign-student">Student</label>
-                    <select
-                      id="reassign-student"
-                      value={selectedMatric}
-                      onChange={(e) => setSelectedMatric(e.target.value)}
-                    >
-                      {reassignStudents.length === 0 ? (
-                        <option value="">No departmental students found</option>
-                      ) : (
-                        reassignStudents.map((s) => (
-                          <option key={s.matric_no} value={s.matric_no}>
-                            {s.matric_no} · {s.full_name} (
-                            {s.current_advisor_name
-                              ? `Advisor: ${s.current_advisor_name}`
-                              : 'Unassigned'}
-                            )
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-                ) : (
-                  <div className="field">
-                    <label htmlFor="departing-advisor">Departing advisor</label>
-                    <select
-                      id="departing-advisor"
-                      value={departingAdvisorStaffId}
-                      onChange={(e) => setDepartingAdvisorStaffId(e.target.value)}
-                    >
-                      {advisorOptions.map((a) => (
-                        <option key={a.staff_id} value={a.staff_id}>
-                          {a.full_name} ({a.staff_id}) · {a.assigned_students}{' '}
-                          student(s)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                <div className="field">
-                  <label htmlFor="new-advisor">New level advisor</label>
-                  <select
-                    id="new-advisor"
-                    value={newAdvisorStaffId}
-                    onChange={(e) => setNewAdvisorStaffId(e.target.value)}
-                  >
-                    {advisorOptions.map((a) => (
-                      <option key={a.staff_id} value={a.staff_id}>
-                        {a.full_name} ({a.staff_id}) · {a.assigned_students}{' '}
-                        student(s)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="field">
-                <label htmlFor="reassign-reason">Reason (optional)</label>
-                <input
-                  id="reassign-reason"
-                  type="text"
-                  value={reassignReason}
-                  onChange={(e) => setReassignReason(e.target.value)}
-                  placeholder={
-                    reassignMode === 'advisor_departure'
-                      ? 'e.g. Former advisor went on sabbatical'
-                      : 'e.g. Cohort rebalancing by Head of Department'
-                  }
-                />
-              </div>
-
-              <div className="card-actions">
-                <button
-                  type="submit"
-                  className="primary-button"
-                  disabled={reassignBusy || advisorOptions.length === 0}
-                >
-                  <Icon name="refresh" size={15} />
-                  <span>
-                    {reassignBusy
-                      ? 'Reassigning…'
-                      : 'Apply advisor reassignment'}
-                  </span>
-                </button>
-              </div>
-            </form>
-
-            {reassignStatus ? (
-              <div
-                className={`notice ${reassignStatus.type === 'error' ? 'error' : ''}`}
-                role={reassignStatus.type === 'error' ? 'alert' : 'status'}
-              >
-                <Icon
-                  name={reassignStatus.type === 'error' ? 'alert' : 'checkCircle'}
-                  size={16}
-                />
-                <span>{reassignStatus.text}</span>
-              </div>
-            ) : null}
-          </section>
+        {/* HOD Exclusive: Department Level Cohort Assignment */}
+        {profile.role === 'hod' ? (
+          <HodCohortManager
+            departmentName={profile.department}
+            initialLevels={initialHodCohorts?.levels}
+            initialAdvisors={initialHodCohorts?.advisors}
+          />
         ) : null}
 
-        {/* Admin: Password Reset Requests Queue (moved from Dashboard) */}
+        {/* Admin: Password Reset Requests Queue */}
         {profile.role === 'admin' ? (
           <section
             className="card panel profile-span-full"

@@ -26,6 +26,12 @@ export async function GET() {
   if (ctx.incomplete) {
     return NextResponse.json({ error: 'Profile incomplete' }, { status: 409 });
   }
+  if (ctx.profile.role === 'admin') {
+    return NextResponse.json(
+      { error: 'Administrators do not have access to student academic results.' },
+      { status: 403 }
+    );
+  }
 
   const data = await getResultsPageData(ctx);
   return NextResponse.json(data);
