@@ -26,7 +26,10 @@ export async function proxy(request: NextRequest) {
       },
     });
 
-    await supabase.auth.getUser();
+    await Promise.race([
+      supabase.auth.getUser(),
+      new Promise((resolve) => setTimeout(resolve, 4000)),
+    ]);
   } catch {
     // Allow requests through if session refresh fails transiently.
   }

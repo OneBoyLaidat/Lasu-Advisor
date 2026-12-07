@@ -14,7 +14,15 @@ export async function createClient() {
   return createServerClient<Database>(url, key, {
     cookies: {
       getAll: () => store.getAll(),
-      setAll: () => {},
+      setAll: (cookiesToSet) => {
+        try {
+          cookiesToSet.forEach(({ name, value, options }) => {
+            store.set(name, value, options);
+          });
+        } catch {
+          // Server Components cannot mutate cookies; Route Handlers and proxy.ts handle persistence.
+        }
+      },
     },
   });
 }

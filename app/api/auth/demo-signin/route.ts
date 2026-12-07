@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
+import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
+import { cookies } from 'next/headers';
 import type { Database } from '@/lib/database.types';
 import {
   DEMO_PROFILES,
@@ -7,7 +9,6 @@ import {
   seedDemoDataset,
   type DemoProfileKey,
 } from '@/lib/portal/demo-seed';
-import { createClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,7 +42,28 @@ export async function POST(request: Request) {
   }
 
   const creds = getDemoAuthCredentials(roleKey);
-  const supabase = await createClient();
+  const store = await cookies();
+  const pendingCookies: Array<{
+    name: string;
+    value: string;
+    options: CookieOptions;
+  }> = [];
+
+  const supabase = createServerClient<Database>(url, publishable, {
+    cookies: {
+      getAll: () => store.getAll(),
+      setAll: (cookiesToSet) => {
+        cookiesToSet.forEach(({ name, value, options }) => {
+          pendingCookies.push({ name, value, options });
+          try {
+            store.set(name, value, options);
+          } catch {
+            // Route response cookies below guarantee delivery to the browser.
+          }
+        });
+      },
+    },
+  });
 
   let signInResult = await supabase.auth.signInWithPassword({
     email: creds.email,
@@ -66,6 +88,7 @@ export async function POST(request: Request) {
       );
     }
 
+    pendingCookies.length = 0;
     signInResult = await supabase.auth.signInWithPassword({
       email: creds.email,
       password: creds.password,
@@ -83,8 +106,14 @@ export async function POST(request: Request) {
     );
   }
 
-  return NextResponse.json({
+  const response = NextResponse.json({
     ok: true,
     redirectTo: '/dashboard',
   });
+
+  for (const cookie of pendingCookies) {
+    response.cookies.set(cookie.name, cookie.value, cookie.options);
+  }
+
+  return response;
 }

@@ -42,9 +42,11 @@ export default async function Home() {
     let shouldRedirect = false;
     try {
       const supabase = await createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const authCheck = await Promise.race([
+        supabase.auth.getUser(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+      ]);
+      const user = authCheck?.data?.user ?? null;
       if (user) {
         let { data: profile } = await supabase
           .from('profiles')
