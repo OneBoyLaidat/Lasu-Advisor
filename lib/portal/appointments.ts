@@ -120,6 +120,27 @@ export async function handleCreateAppointment(
         ? ctx.userId
         : (await resolveAdvisorIdForStudent(ctx, requestedStudentId)) ?? ctx.userId;
 
+    // Idempotency guard against duplicate submissions / double-clicks
+    const scheduledIso = scheduledDate.toISOString();
+    const { data: existingDup } = await writer
+      .from('advising_meetings')
+      .select('id')
+      .eq('student_id', requestedStudentId)
+      .eq('requested_by', ctx.userId)
+      .eq('title', title)
+      .eq('scheduled_for', scheduledIso)
+      .in('status', ['confirmed', 'requested', 'rescheduled'])
+      .limit(1)
+      .maybeSingle();
+
+    if (existingDup?.id) {
+      const meetings = await getAdvisingMeetings(ctx);
+      return NextResponse.json(
+        { ok: true, idempotent: true, scheduledCount: 0, meetings },
+        { status: 200 }
+      );
+    }
+
     const fullRow = {
       student_id: requestedStudentId,
       advisor_id: advisorId,
@@ -128,7 +149,7 @@ export async function handleCreateAppointment(
       agenda,
       meeting_mode: meetingMode,
       location_or_link: locationOrLink,
-      scheduled_for: scheduledDate.toISOString(),
+      scheduled_for: scheduledIso,
       duration_minutes: duration,
       status: 'confirmed' as const,
       target_type: 'individual' as const,
@@ -154,7 +175,7 @@ export async function handleCreateAppointment(
           agenda,
           meeting_mode: meetingMode,
           location_or_link: locationOrLink,
-          scheduled_for: scheduledDate.toISOString(),
+          scheduled_for: scheduledIso,
           duration_minutes: duration,
           status: 'confirmed',
         })
@@ -240,9 +261,9 @@ export async function handleCreateAppointment(
   let targetLevel: number | null = null;
   if (rawLevelStr && rawLevelStr !== 'all') {
     const parsedLevel = Number.parseInt(rawLevelStr.replace(/\D+/g, ''), 10);
-    if (![100, 200, 300, 400, 500, 600].includes(parsedLevel)) {
+    if (![100, 200, 300, 400].includes(parsedLevel)) {
       return NextResponse.json(
-        { error: 'Select a valid class level (100L–500L) or All levels.' },
+        { error: 'Select a valid class level (100L–400L) or All levels.' },
         { status: 400 }
       );
     }
@@ -274,6 +295,33 @@ export async function handleCreateAppointment(
         } yet.`,
       },
       { status: 409 }
+    );
+  }
+
+  const scheduledIso = scheduledDate.toISOString();
+  const { data: existingBulkDup } = await writer
+    .from('advising_meetings')
+    .select('id, batch_id')
+    .eq('requested_by', ctx.userId)
+    .eq('department_id', targetDept.id)
+    .eq('title', title)
+    .eq('scheduled_for', scheduledIso)
+    .in('status', ['confirmed', 'requested', 'rescheduled'])
+    .limit(1)
+    .maybeSingle();
+
+  if (existingBulkDup?.id) {
+    const meetings = await getAdvisingMeetings(ctx);
+    return NextResponse.json(
+      {
+        ok: true,
+        idempotent: true,
+        batchId: existingBulkDup.batch_id,
+        scheduledCount: 0,
+        scopeLabel: `${targetDept.name}${targetLevel ? ` (${targetLevel}L)` : ''}`,
+        meetings,
+      },
+      { status: 200 }
     );
   }
 
@@ -430,6 +478,16 @@ export async function handleUpdateAppointment(
     typeof body.responseNote === 'string'
       ? body.responseNote.trim().slice(0, 500) || null
       : existing.response_note;
+
+  if (
+    existing.status === nextStatus &&
+    new Date(existing.scheduled_for).getTime() === new Date(nextScheduledFor).getTime() &&
+    existing.location_or_link === nextLocation &&
+    existing.response_note === nextNote
+  ) {
+    const meetings = await getAdvisingMeetings(ctx);
+    return NextResponse.json({ ok: true, idempotent: true, meetings });
+  }
 
   const updatePayload = {
     status: nextStatus,

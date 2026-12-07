@@ -30,6 +30,9 @@ export const SECURITY_QUESTIONS = [
 
 export type GradeLetter = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
 
+export const COHORT_LEVELS = [100, 200, 300, 400] as const;
+export type CohortLevel = (typeof COHORT_LEVELS)[number];
+
 export const AT_RISK_CGPA_CUTOFF = 2.4;
 
 /**
@@ -130,7 +133,7 @@ export function computeDefaultLevel(
   admissionSession: string,
   entryMode: EntryMode,
   referenceDate?: Date
-): '100' | '200' | '300' | '400' | '500' {
+): '100' | '200' | '300' | '400' {
   const current = getCurrentAcademicSession(referenceDate);
   const currentStart = Number.parseInt(current.split('/')[0] ?? '2026', 10);
   const admMatch = admissionSession.match(/^(\d{4})\/\d{4}$/);
@@ -138,9 +141,9 @@ export function computeDefaultLevel(
 
   const baseLevel = entryMode === 'direct_entry' ? 200 : 100;
   const yearsElapsed = Math.max(0, currentStart - admStart);
-  const rawLevel = Math.min(500, Math.max(baseLevel, baseLevel + yearsElapsed * 100));
+  const rawLevel = Math.min(400, Math.max(baseLevel, baseLevel + yearsElapsed * 100));
 
-  return String(rawLevel) as '100' | '200' | '300' | '400' | '500';
+  return String(rawLevel) as '100' | '200' | '300' | '400';
 }
 
 export function formatEntryMode(mode?: string | null): string {

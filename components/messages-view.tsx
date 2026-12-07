@@ -50,20 +50,37 @@ export function MessagesView({
   profile,
   initialActiveChats,
   initialArchivedChats,
+  initialChatWith = null,
 }: {
   profile: Profile;
   initialActiveChats: ChatThread[];
   initialArchivedChats: ChatThread[];
+  initialChatWith?: string | null;
 }) {
+  const deepLinkedActive = initialChatWith
+    ? initialActiveChats.find((c) => c.partner.user_id === initialChatWith) ?? null
+    : null;
+  const deepLinkedArchived =
+    initialChatWith && !deepLinkedActive
+      ? initialArchivedChats.find((c) => c.partner.user_id === initialChatWith) ?? null
+      : null;
+
   const [activeChats, setActiveChats] = useState<ChatThread[]>(initialActiveChats);
   const [archivedChats, setArchivedChats] = useState<ChatThread[]>(initialArchivedChats);
-  const [tab, setTab] = useState<'active' | 'archived'>('active');
+  const [tab, setTab] = useState<'active' | 'archived'>(
+    deepLinkedArchived ? 'archived' : 'active'
+  );
   const [search, setSearch] = useState('');
   const [selectedChatId, setSelectedChatId] = useState<string | null>(
-    initialActiveChats[0]?.id ?? initialArchivedChats[0]?.id ?? null
+    deepLinkedActive?.id ??
+      deepLinkedArchived?.id ??
+      initialActiveChats[0]?.id ??
+      initialArchivedChats[0]?.id ??
+      null
   );
   const [mobileShowThread, setMobileShowThread] = useState(
-    initialActiveChats.length === 1 && profile.role === 'student'
+    Boolean(deepLinkedActive || deepLinkedArchived) ||
+      (initialActiveChats.length === 1 && profile.role === 'student')
   );
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);

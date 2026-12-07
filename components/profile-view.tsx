@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { formatEntryMode, SECURITY_QUESTIONS } from '@/lib/academic';
 import { createClient } from '@/lib/supabase/browser';
@@ -243,21 +244,37 @@ export function ProfileView({
             <div className="advisor-profile-box">
               <div className="advisor-profile-label">Assigned Level Advisor</div>
               {profile.assigned_advisor ? (
-                <div className="advisor-profile-meta">
-                  <strong>{profile.assigned_advisor.name}</strong>
-                  <span>
-                    {[
-                      profile.assigned_advisor.role_label,
-                      profile.assigned_advisor.staff_id,
-                      profile.assigned_advisor.department,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+                <Link
+                  href={
+                    profile.assigned_advisor.id
+                      ? `/dashboard/messages?chatWith=${encodeURIComponent(
+                          profile.assigned_advisor.id
+                        )}`
+                      : '/dashboard/messages'
+                  }
+                  className="advisor-profile-link"
+                >
+                  <div className="advisor-profile-meta">
+                    <strong>{profile.assigned_advisor.name}</strong>
+                    <span>
+                      {[
+                        profile.assigned_advisor.role_label,
+                        profile.assigned_advisor.staff_id,
+                        profile.assigned_advisor.department,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                  <span className="advisor-card-cta">
+                    <Icon name="message" size={15} />
+                    <span>Message advisor</span>
                   </span>
-                </div>
+                </Link>
               ) : (
                 <span className="field-hint">
-                  No level advisor is assigned to your cohort yet.
+                  No level advisor is assigned to your cohort yet. Your Head of
+                  Department assigns one advisor per level.
                 </span>
               )}
             </div>

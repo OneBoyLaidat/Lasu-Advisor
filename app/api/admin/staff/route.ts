@@ -288,28 +288,52 @@ export async function PATCH(request: Request) {
       ? payload.fullName.trim()
       : existingProfile.full_name;
 
-  const { error: updateErr } = await guard.service
-    .from('profiles')
-    .update({
-      full_name: nextName,
-      role,
-      department_id: departmentId,
-      faculty_id: facultyId,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', staffUserId);
+  // Idempotent no-op check if role/department/faculty/name did not change
+  const noChange =
+    existingProfile.full_name === nextName &&
+    existingProfile.role === role &&
+    existingProfile.department_id === departmentId &&
+    existingProfile.faculty_id === facultyId;
 
-  if (updateErr) {
-    return NextResponse.json({ error: updateErr.message }, { status: 400 });
+  if (!noChange) {
+    const { error: updateErr } = await guard.service
+      .from('profiles')
+      .update({
+        full_name: nextName,
+        role,
+        department_id: departmentId,
+        faculty_id: facultyId,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', staffUserId);
+
+    if (updateErr) {
+      return NextResponse.json({ error: updateErr.message }, { status: 400 });
+    }
+
+    // If staff member left lecturer role or changed department, end active cohort assignments cleanly
+    if (role !== 'lecturer' || departmentId !== existingProfile.department_id) {
+      const now = new Date().toISOString();
+      await guard.service
+        .from('adviser_assignments')
+        .update({ ends_at: now })
+        .eq('lecturer_id', staffUserId)
+        .is('ends_at', null);
+
+      await guard.service
+        .from('student_profiles')
+        .update({ assigned_advisor_id: null })
+        .eq('assigned_advisor_id', staffUserId);
+    }
+
+    await guard.service.from('audit_events').insert({
+      actor_id: guard.ctx.userId,
+      action: 'staff_account_updated',
+      entity_type: 'profile',
+      entity_id: staffUserId,
+      metadata: { role, department_id: departmentId, faculty_id: facultyId },
+    });
   }
-
-  await guard.service.from('audit_events').insert({
-    actor_id: guard.ctx.userId,
-    action: 'staff_account_updated',
-    entity_type: 'profile',
-    entity_id: staffUserId,
-    metadata: { role, department_id: departmentId, faculty_id: facultyId },
-  });
 
   const data = await getAdminStaffManagementData(guard.ctx);
   return NextResponse.json({ ok: true, ...data });

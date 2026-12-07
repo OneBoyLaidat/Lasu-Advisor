@@ -65,9 +65,16 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const { error } = await guard.writer.from('faculties').insert({ name });
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 400 });
+    const { data: existingFac } = await guard.writer
+      .from('faculties')
+      .select('id')
+      .ilike('name', name)
+      .maybeSingle();
+    if (!existingFac) {
+      const { error } = await guard.writer.from('faculties').insert({ name });
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 400 });
+      }
     }
   } else if (entity === 'department') {
     const name = (body.name || '').trim();
@@ -93,23 +100,33 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: createdDept, error } = await guard.writer
+    const { data: existingDept } = await guard.writer
       .from('departments')
-      .insert({ name, code, faculty_id: facultyId })
       .select('id')
-      .single();
+      .eq('code', code)
+      .maybeSingle();
 
-    if (error || !createdDept) {
-      return NextResponse.json(
-        { error: error?.message || 'Could not create department.' },
-        { status: 400 }
-      );
+    let deptId = existingDept?.id ?? null;
+    if (!deptId) {
+      const { data: createdDept, error } = await guard.writer
+        .from('departments')
+        .insert({ name, code, faculty_id: facultyId })
+        .select('id')
+        .single();
+
+      if (error || !createdDept) {
+        return NextResponse.json(
+          { error: error?.message || 'Could not create department.' },
+          { status: 400 }
+        );
+      }
+      deptId = createdDept.id;
     }
 
-    // Seed 100L–500L cohorts in case DB trigger isn't present
+    // Seed 100L–400L cohorts in case DB trigger isn't present
     await guard.writer.from('department_classes').upsert(
-      [100, 200, 300, 400, 500].map((level) => ({
-        department_id: createdDept.id,
+      [100, 200, 300, 400].map((level) => ({
+        department_id: deptId as string,
         level,
         is_active: true,
       })),
@@ -124,9 +141,9 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    if (![100, 200, 300, 400, 500, 600].includes(level)) {
+    if (![100, 200, 300, 400].includes(level)) {
       return NextResponse.json(
-        { error: 'Class level must be between 100 and 600.' },
+        { error: 'Class level must be 100, 200, 300, or 400 Level.' },
         { status: 400 }
       );
     }

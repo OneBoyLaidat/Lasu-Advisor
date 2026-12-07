@@ -314,7 +314,7 @@ export function AdminConsole({
       } else if (entity === 'department') {
         setHierarchyStatus({
           type: 'success',
-          text: `Added department "${newDeptName.trim()}" (${newDeptCode.trim().toUpperCase()}) with 100L–500L cohorts.`,
+          text: `Added department "${newDeptName.trim()}" (${newDeptCode.trim().toUpperCase()}) with 100L–400L cohorts.`,
         });
         setNewDeptName('');
         setNewDeptCode('');
@@ -429,7 +429,7 @@ export function AdminConsole({
           <strong>Organization &amp; user provisioning</strong>
           <span className="dash-sem-meta">
             {stats.faculties} faculties · {stats.departments} departments · {stats.classes}{' '}
-            class cohorts (100L–500L) · Student CGPA &amp; results restricted
+            class cohorts (100L–400L) · Student CGPA &amp; results restricted
           </span>
         </div>
 
@@ -488,7 +488,7 @@ export function AdminConsole({
                   Organizational hierarchy (Faculties, Departments &amp; Classes)
                 </h2>
                 <p className="panel-copy">
-                  Configure faculties, departments, and 100L–500L class cohorts across
+                  Configure faculties, departments, and 100L–400L class cohorts across
                   the university.
                 </p>
               </div>
@@ -697,7 +697,7 @@ export function AdminConsole({
                   onChange={(e) => setNewClassLevel(e.target.value)}
                   aria-label="Class level"
                 >
-                  {[100, 200, 300, 400, 500].map((lvl) => (
+                  {[100, 200, 300, 400].map((lvl) => (
                     <option key={lvl} value={String(lvl)}>
                       {lvl} Level
                     </option>
@@ -1161,7 +1161,7 @@ export function AdminConsole({
                       onChange={(e) => setInitialLevel(e.target.value)}
                     >
                       <option value="">Unassigned Lecturer</option>
-                      {[100, 200, 300, 400, 500].map((lvl) => (
+                      {[100, 200, 300, 400].map((lvl) => (
                         <option key={lvl} value={String(lvl)}>
                           {lvl} Level Advisor
                         </option>

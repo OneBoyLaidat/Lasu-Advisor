@@ -13,6 +13,8 @@ import { normalizeMatric, studentAuthEmail } from '@/lib/identity';
 import { BrandLockup } from './brand';
 import { Icon } from './icons';
 
+import { DEMO_PROFILES, type DemoProfileKey } from '@/lib/demo-profiles';
+
 const ACADEMIC_SESSIONS = getAcademicSessions();
 
 const ALL_LEVELS = [
@@ -20,7 +22,6 @@ const ALL_LEVELS = [
   { value: '200', label: '200 Level' },
   { value: '300', label: '300 Level' },
   { value: '400', label: '400 Level' },
-  { value: '500', label: '500 Level' },
 ] as const;
 
 type PanelMode = 'login' | 'register' | 'recover';
@@ -60,6 +61,39 @@ export function AuthPanel() {
     text: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [demoLoadingKey, setDemoLoadingKey] = useState<DemoProfileKey | null>(null);
+
+  async function handleDemoSignIn(roleKey: DemoProfileKey) {
+    if (busy || demoLoadingKey) return;
+    setStatus(null);
+    setDemoLoadingKey(roleKey);
+    try {
+      const res = await fetch('/api/auth/demo-signin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roleKey }),
+      });
+      const payload = (await res.json()) as {
+        error?: string;
+        redirectTo?: string;
+      };
+      if (!res.ok || !payload.redirectTo) {
+        setStatus({
+          type: 'error',
+          text: payload.error || 'Demo sign-in is currently unavailable.',
+        });
+        return;
+      }
+      window.location.assign(payload.redirectTo);
+    } catch {
+      setStatus({
+        type: 'error',
+        text: 'Network error while signing into demo workspace.',
+      });
+    } finally {
+      setDemoLoadingKey(null);
+    }
+  }
 
   function switchKind(nextKind: 'student' | 'staff') {
     setKind(nextKind);
@@ -874,6 +908,35 @@ export function AuthPanel() {
           </span>
         )}
       </div>
+
+      {!isRecover && !isRegister ? (
+        <div className="demo-switcher" aria-label="One-click example profiles">
+          <div className="demo-switcher-head">
+            <span>One-click example profiles</span>
+            <span className="demo-switcher-note">100L–400L · All roles</span>
+          </div>
+          <div className="demo-switcher-grid">
+            {DEMO_PROFILES.map((item) => {
+              const isItemBusy = demoLoadingKey === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className="demo-switcher-btn"
+                  disabled={busy || Boolean(demoLoadingKey)}
+                  onClick={() => handleDemoSignIn(item.key)}
+                >
+                  <div className="demo-switcher-btn-top">
+                    <strong>{isItemBusy ? 'Signing in…' : item.label}</strong>
+                    <span className="demo-switcher-role">{item.roleBadge}</span>
+                  </div>
+                  <span className="demo-switcher-sub">{item.subtitle}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

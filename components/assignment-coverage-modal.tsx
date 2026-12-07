@@ -301,7 +301,7 @@ export function AssignmentCoverageModal({
             <Icon name="checkCircle" size={22} />
             <span>
               {activeTab === 'unassigned_lecturers'
-                ? 'All lecturers in this scope currently hold at least one cohort advising assignment.'
+                ? 'All lecturers in this scope currently hold an active cohort advising assignment.'
                 : 'No lecturers match this filter.'}
             </span>
           </div>

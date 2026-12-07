@@ -128,7 +128,7 @@ export function DeanDashboardPanel({
           </div>
           <strong className="metric-value mono">{summary.assigned_classes}</strong>
           <span className="metric-note">
-            100L–500L cohorts with advisor · Click to inspect
+            100L–400L cohorts with advisor · Click to inspect
           </span>
         </button>
 
@@ -234,7 +234,7 @@ export function DeanDashboardPanel({
         title={`Faculty cohort & lecturer coverage — ${
           summary.faculty_name || 'Assigned Faculty'
         }`}
-        subtitle="Inspect assigned and unassigned 100L–500L level cohorts alongside unassigned lecturers across your faculty."
+        subtitle="Inspect assigned and unassigned 100L–400L level cohorts alongside unassigned lecturers across your faculty."
         initialTab={coverageTab}
         classCoverage={liveCoverage}
         lecturerRoster={liveRoster}

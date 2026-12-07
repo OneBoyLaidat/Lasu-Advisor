@@ -1,10 +1,13 @@
 import { NextResponse } from 'next/server';
+import { COHORT_LEVELS } from '@/lib/academic';
 import {
   getAuthenticatedPortalContext,
   getHodCohortManagementData,
 } from '@/lib/portal/server';
 
 export const dynamic = 'force-dynamic';
+
+const VALID_LEVELS = new Set<number>(COHORT_LEVELS);
 
 export async function GET() {
   const ctx = await getAuthenticatedPortalContext();
@@ -31,6 +34,111 @@ export async function GET() {
   return NextResponse.json(data);
 }
 
+async function performUnassign(
+  ctx: Extract<Awaited<ReturnType<typeof getAuthenticatedPortalContext>>, { authenticated: true; incomplete: false }>,
+  levelNum: number,
+  reason: string
+) {
+  const writer = ctx.service ?? ctx.supabase;
+  const now = new Date().toISOString();
+
+  const { data: activeAssignments } = await writer
+    .from('adviser_assignments')
+    .select('id, lecturer_id')
+    .eq('department_id', ctx.departmentId as string)
+    .eq('level', levelNum)
+    .is('ends_at', null);
+
+  if (!activeAssignments || activeAssignments.length === 0) {
+    const cohortData = await getHodCohortManagementData(ctx);
+    return NextResponse.json({
+      ok: true,
+      alreadyUnassigned: true,
+      level: levelNum,
+      unassignedCount: 0,
+      ...cohortData,
+    });
+  }
+
+  const prevAdvisorIds = Array.from(new Set(activeAssignments.map((a) => a.lecturer_id)));
+
+  await writer
+    .from('adviser_assignments')
+    .update({ ends_at: now })
+    .eq('department_id', ctx.departmentId as string)
+    .eq('level', levelNum)
+    .is('ends_at', null);
+
+  const { data: deptStudents } = await writer
+    .from('profiles')
+    .select('id')
+    .eq('role', 'student')
+    .eq('department_id', ctx.departmentId as string);
+
+  const deptStudentIds = (deptStudents ?? []).map((s) => s.id);
+  const { data: cohortStudentsRaw } =
+    deptStudentIds.length > 0
+      ? await writer
+          .from('student_profiles')
+          .select('user_id')
+          .in('user_id', deptStudentIds)
+          .eq('level', levelNum)
+      : { data: [] };
+
+  const cohortStudentIds = (cohortStudentsRaw ?? []).map((s) => s.user_id);
+
+  if (cohortStudentIds.length > 0) {
+    await writer
+      .from('student_profiles')
+      .update({ assigned_advisor_id: null })
+      .in('user_id', cohortStudentIds);
+
+    await writer
+      .from('chats')
+      .update({
+        status: 'archived',
+        archived_at: now,
+        archived_reason: reason,
+        updated_at: now,
+      })
+      .in('student_id', cohortStudentIds)
+      .eq('chat_kind', 'student_advisor')
+      .eq('status', 'active');
+
+    await writer
+      .from('profiles')
+      .update({ updated_at: now })
+      .in('id', [...cohortStudentIds, ...prevAdvisorIds]);
+  } else if (prevAdvisorIds.length > 0) {
+    await writer
+      .from('profiles')
+      .update({ updated_at: now })
+      .in('id', prevAdvisorIds);
+  }
+
+  await writer.from('audit_events').insert({
+    actor_id: ctx.userId,
+    action: 'cohort_advisor_unassigned',
+    entity_type: 'adviser_assignment',
+    entity_id: String(levelNum),
+    metadata: {
+      previous_advisor_ids: prevAdvisorIds,
+      department_id: ctx.departmentId,
+      level: levelNum,
+      unassigned_count: cohortStudentIds.length,
+      reason,
+    },
+  });
+
+  const cohortData = await getHodCohortManagementData(ctx);
+  return NextResponse.json({
+    ok: true,
+    level: levelNum,
+    unassignedCount: cohortStudentIds.length,
+    ...cohortData,
+  });
+}
+
 export async function POST(request: Request) {
   const ctx = await getAuthenticatedPortalContext();
   if (!ctx.authenticated) {
@@ -53,6 +161,7 @@ export async function POST(request: Request) {
   }
 
   let body: {
+    action?: 'assign' | 'unassign';
     level?: number | string;
     newAdvisorStaffId?: string;
     reason?: string;
@@ -64,11 +173,21 @@ export async function POST(request: Request) {
   }
 
   const levelNum = Number.parseInt(String(body.level ?? '').replace(/\D+/g, ''), 10);
-  if (![100, 200, 300, 400, 500, 600].includes(levelNum)) {
+  if (!VALID_LEVELS.has(levelNum)) {
     return NextResponse.json(
-      { error: 'Select a valid cohort level (100 – 600 Level).' },
+      { error: 'Select a valid cohort level (100 – 400 Level).' },
       { status: 400 }
     );
+  }
+
+  const reason =
+    (body.reason || '').trim() ||
+    (body.action === 'unassign'
+      ? `${levelNum} Level advisor unassigned by Head of Department`
+      : `${levelNum} Level cohort advisor assigned by Head of Department`);
+
+  if (body.action === 'unassign') {
+    return performUnassign(ctx, levelNum, reason);
   }
 
   const newAdvisorStaffId = (body.newAdvisorStaffId || '').trim().toUpperCase();
@@ -78,10 +197,6 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
-
-  const reason =
-    (body.reason || '').trim() ||
-    `${levelNum} Level cohort advisor assigned by Head of Department`;
 
   const writer = ctx.service ?? ctx.supabase;
 
@@ -104,6 +219,41 @@ export async function POST(request: Request) {
       { error: 'HOD can only assign lecturers within their own department.' },
       { status: 403 }
     );
+  }
+
+  // Enforce 1-level-per-lecturer rule strictly & support idempotent retry for same level
+  const { data: existingAdvisorAssignments } = await writer
+    .from('adviser_assignments')
+    .select('id, department_id, level')
+    .eq('lecturer_id', newAdvisor.id)
+    .is('ends_at', null);
+
+  const sameLevelAssignment = (existingAdvisorAssignments ?? []).find(
+    (a) => a.department_id === ctx.departmentId && a.level === levelNum
+  );
+  const otherLevelAssignment = (existingAdvisorAssignments ?? []).find(
+    (a) => a.department_id !== ctx.departmentId || a.level !== levelNum
+  );
+
+  if (otherLevelAssignment) {
+    return NextResponse.json(
+      {
+        error: `${newAdvisor.full_name} is already assigned to ${otherLevelAssignment.level} Level. Unassign them from ${otherLevelAssignment.level} Level first.`,
+      },
+      { status: 409 }
+    );
+  }
+
+  if (sameLevelAssignment) {
+    const cohortData = await getHodCohortManagementData(ctx);
+    return NextResponse.json({
+      ok: true,
+      alreadyAssigned: true,
+      level: levelNum,
+      reassignedCount: 0,
+      newAdvisorName: newAdvisor.full_name,
+      ...cohortData,
+    });
   }
 
   const now = new Date().toISOString();
@@ -152,9 +302,16 @@ export async function POST(request: Request) {
   });
 
   if (assignErr) {
+    const conflict = /unique|duplicate|adviser_assignments_one_active_level_idx/i.test(
+      assignErr.message
+    );
     return NextResponse.json(
-      { error: assignErr.message || 'Could not record cohort advisor assignment.' },
-      { status: 500 }
+      {
+        error: conflict
+          ? `${newAdvisor.full_name} is already assigned to another cohort level. Unassign them first.`
+          : assignErr.message || 'Could not record cohort advisor assignment.',
+      },
+      { status: conflict ? 409 : 500 }
     );
   }
 
@@ -262,4 +419,41 @@ export async function POST(request: Request) {
     newAdvisorName: newAdvisor.full_name,
     ...cohortData,
   });
+}
+
+export async function DELETE(request: Request) {
+  const ctx = await getAuthenticatedPortalContext();
+  if (!ctx.authenticated) {
+    return NextResponse.json({ error: 'Unauthenticated' }, { status: 401 });
+  }
+  if (ctx.incomplete) {
+    return NextResponse.json({ error: 'Profile incomplete' }, { status: 409 });
+  }
+  if (ctx.profile.role !== 'hod') {
+    return NextResponse.json(
+      { error: 'Only a Head of Department may unassign cohort level advisors.' },
+      { status: 403 }
+    );
+  }
+  if (!ctx.departmentId) {
+    return NextResponse.json(
+      { error: 'Your HOD account is not linked to an academic department.' },
+      { status: 400 }
+    );
+  }
+
+  const { searchParams } = new URL(request.url);
+  const levelNum = Number.parseInt((searchParams.get('level') || '').replace(/\D+/g, ''), 10);
+  if (!VALID_LEVELS.has(levelNum)) {
+    return NextResponse.json(
+      { error: 'Select a valid cohort level (100 – 400 Level).' },
+      { status: 400 }
+    );
+  }
+
+  return performUnassign(
+    ctx,
+    levelNum,
+    `${levelNum} Level advisor unassigned by Head of Department`
+  );
 }

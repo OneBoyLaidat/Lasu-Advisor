@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/browser';
 import type {
   AdminStatsSummary,
-  AdviserRemark,
   AdvisingMeeting,
   AdvisingStudentOption,
   AtRiskStudentAlert,
@@ -30,14 +29,13 @@ import type {
   SemesterBreakdown,
   StaffMemberRecord,
   StudentAcademicOverview,
-  StudentComplaint,
 } from '@/lib/types';
 import { AdminConsole } from './admin-console';
 import { BrandLogoMark } from './brand';
-import { ComplaintsRemarksPanel } from './complaints-remarks-panel';
 import { DeanDashboardPanel } from './dean-dashboard-panel';
 import { HodCohortManager } from './hod-cohort-manager';
 import { Icon } from './icons';
+import { StudentProfileModal } from './student-profile-modal';
 
 const ROLE_TITLES: Record<Role, string> = {
   student: 'Student dashboard',
@@ -192,8 +190,6 @@ export function DashboardView({
   advisingStudents,
   scopedDepartments = [],
   recentScans = [],
-  complaints = [],
-  adviserRemarks = [],
   adminData,
   deanData,
   hodCohorts,
@@ -208,8 +204,6 @@ export function DashboardView({
   advisingStudents: AdvisingStudentOption[];
   scopedDepartments?: ScopedDepartmentOption[];
   recentScans?: ResultScanLog[];
-  complaints?: StudentComplaint[];
-  adviserRemarks?: AdviserRemark[];
   adminData?: {
     stats: AdminStatsSummary;
     staff: StaffMemberRecord[];
@@ -253,6 +247,42 @@ export function DashboardView({
     return [];
   });
   const [cohortSearch, setCohortSearch] = useState('');
+  const [profileModalStudent, setProfileModalStudent] =
+    useState<CohortStudentResultSummary | null>(null);
+
+  function openStudentProfile(userId: string) {
+    const found = cohortResults.find((c) => c.user_id === userId);
+    if (found) {
+      setProfileModalStudent(found);
+      return;
+    }
+    const riskFallback = atRiskStudents.find((r) => r.user_id === userId);
+    if (riskFallback) {
+      setProfileModalStudent({
+        user_id: riskFallback.user_id,
+        full_name: riskFallback.full_name,
+        matric_no: riskFallback.matric_no,
+        level: riskFallback.level,
+        programme: riskFallback.programme,
+        admission_session: '',
+        cgpa: riskFallback.cgpa,
+        cgpa_delta: riskFallback.cgpa_delta,
+        cgpa_trend: 'down',
+        degree_class: riskFallback.degree_class,
+        is_at_risk: true,
+        last_semester_gpa: null,
+        trend_label: 'Declining performance',
+        trend_severity: 'danger',
+        trend_summary: 'CGPA is below Second Class Lower (2.40).',
+        courses_passed: 0,
+        carryovers: riskFallback.carryovers,
+        credits_earned: 0,
+        credits_required: 120,
+        submissions_count: 0,
+        semesters: [],
+      });
+    }
+  }
 
   // Advising meetings state (students are read-only; staff support individual + bulk dept/cohort)
   const [meetings, setMeetings] = useState<AdvisingMeeting[]>(initialMeetings);
@@ -630,6 +660,63 @@ export function DashboardView({
         </section>
       ) : null}
 
+      {/* Student Assigned Level Advisor Card (Click to Message) */}
+      {profile.role === 'student' ? (
+        profile.assigned_advisor ? (
+          <Link
+            href={
+              profile.assigned_advisor.id
+                ? `/dashboard/messages?chatWith=${encodeURIComponent(
+                    profile.assigned_advisor.id
+                  )}`
+                : '/dashboard/messages'
+            }
+            className="card advisor-card-banner"
+            aria-label={`Message your level advisor ${profile.assigned_advisor.name}`}
+          >
+            <div className="advisor-card-main">
+              <div className="advisor-card-avatar" aria-hidden="true">
+                {getInitials(profile.assigned_advisor.name) || 'LA'}
+              </div>
+              <div className="advisor-card-meta">
+                <span className="advisor-card-eyebrow">
+                  Your Level Advisor · {profile.level || 'Cohort'}
+                </span>
+                <strong>{profile.assigned_advisor.name}</strong>
+                <span>
+                  {[
+                    profile.assigned_advisor.role_label,
+                    profile.assigned_advisor.staff_id,
+                    profile.assigned_advisor.department,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+            </div>
+            <span className="primary-button advisor-card-action">
+              <Icon name="message" size={15} />
+              <span>Message advisor</span>
+            </span>
+          </Link>
+        ) : (
+          <section className="card panel advisor-card-empty" aria-label="Level advisor status">
+            <div className="empty-state">
+              <Icon name="user" size={20} />
+              <div>
+                <strong style={{ display: 'block', marginBottom: 4 }}>
+                  No Level Advisor assigned yet
+                </strong>
+                <span>
+                  Your Head of Department assigns one Level Advisor to each cohort
+                  (100L–400L). Once assigned, you can message them directly here.
+                </span>
+              </div>
+            </div>
+          </section>
+        )
+      ) : null}
+
       {/* Student Real-Time PDF Validation Alert Banner */}
       {profile.role === 'student' && latestFlaggedScan ? (
         <section
@@ -656,7 +743,16 @@ export function DashboardView({
               <Icon name="upload" size={15} />
               <span>Review scan</span>
             </Link>
-            <Link href="/dashboard/messages" className="ghost-button">
+            <Link
+              href={
+                profile.assigned_advisor?.id
+                  ? `/dashboard/messages?chatWith=${encodeURIComponent(
+                      profile.assigned_advisor.id
+                    )}`
+                  : '/dashboard/messages'
+              }
+              className="ghost-button"
+            >
               <Icon name="message" size={15} />
               <span>Message advisor</span>
             </Link>
@@ -742,7 +838,16 @@ export function DashboardView({
             </div>
           </div>
           <div className="risk-alert-actions">
-            <Link href="/dashboard/messages" className="primary-button">
+            <Link
+              href={
+                profile.assigned_advisor?.id
+                  ? `/dashboard/messages?chatWith=${encodeURIComponent(
+                      profile.assigned_advisor.id
+                    )}`
+                  : '/dashboard/messages'
+              }
+              className="primary-button"
+            >
               <Icon name="message" size={15} />
               <span>Message advisor</span>
             </Link>
@@ -784,7 +889,11 @@ export function DashboardView({
           <div className="risk-student-list">
             {atRiskStudents.map((st) => (
               <div key={st.user_id} className="risk-student-row">
-                <div className="risk-student-info">
+                <button
+                  type="button"
+                  className="risk-student-info risk-student-trigger"
+                  onClick={() => openStudentProfile(st.user_id)}
+                >
                   <div className="risk-student-top">
                     <strong>{st.full_name}</strong>
                     <span className="mono">{st.matric_no}</span>
@@ -798,10 +907,21 @@ export function DashboardView({
                       : ''}{' '}
                     · {st.carryovers} carryover{st.carryovers === 1 ? '' : 's'}
                   </span>
-                </div>
+                </button>
 
                 <div className="risk-student-actions">
-                  <Link href="/dashboard/messages" className="ghost-button">
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    onClick={() => openStudentProfile(st.user_id)}
+                  >
+                    <Icon name="user" size={14} />
+                    <span>View profile</span>
+                  </button>
+                  <Link
+                    href={`/dashboard/messages?chatWith=${encodeURIComponent(st.user_id)}`}
+                    className="ghost-button"
+                  >
                     <Icon name="message" size={14} />
                     <span>Message</span>
                   </Link>
@@ -942,7 +1062,13 @@ export function DashboardView({
                         <div className="dash-cohort-student-head">
                           <div>
                             <div className="dash-cohort-student-title">
-                              <strong>{st.full_name}</strong>
+                              <button
+                                type="button"
+                                className="student-name-link"
+                                onClick={() => openStudentProfile(st.user_id)}
+                              >
+                                {st.full_name}
+                              </button>
                               <span className="mono">{st.matric_no}</span>
                               {st.is_at_risk ? (
                                 <span className="status-pill is-carryover">At Risk</span>
@@ -958,23 +1084,45 @@ export function DashboardView({
                             </span>
                           </div>
 
-                          <div className="dash-cohort-cgpa">
-                            <strong className="mono">
-                              {st.cgpa !== null ? `CGPA ${st.cgpa.toFixed(2)}` : 'No GPA'}
-                            </strong>
-                            {st.cgpa_delta !== null ? (
-                              <span
-                                className={`dash-delta-tag ${
-                                  st.cgpa_delta > 0
-                                    ? 'is-up'
-                                    : st.cgpa_delta < 0
-                                      ? 'is-down'
-                                      : 'is-flat'
-                                }`}
+                          <div className="dash-cohort-head-right">
+                            <div className="dash-cohort-cgpa">
+                              <strong className="mono">
+                                {st.cgpa !== null ? `CGPA ${st.cgpa.toFixed(2)}` : 'No GPA'}
+                              </strong>
+                              {st.cgpa_delta !== null ? (
+                                <span
+                                  className={`dash-delta-tag ${
+                                    st.cgpa_delta > 0
+                                      ? 'is-up'
+                                      : st.cgpa_delta < 0
+                                        ? 'is-down'
+                                        : 'is-flat'
+                                  }`}
+                                >
+                                  {formatDeltaLabel(st.cgpa_delta)}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <div className="table-inline-actions">
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                onClick={() => openStudentProfile(st.user_id)}
                               >
-                                {formatDeltaLabel(st.cgpa_delta)}
-                              </span>
-                            ) : null}
+                                <Icon name="user" size={14} />
+                                <span>Profile</span>
+                              </button>
+                              <Link
+                                href={`/dashboard/messages?chatWith=${encodeURIComponent(
+                                  st.user_id
+                                )}`}
+                                className="ghost-button"
+                              >
+                                <Icon name="message" size={14} />
+                                <span>Message</span>
+                              </Link>
+                            </div>
                           </div>
                         </div>
 
@@ -1033,7 +1181,16 @@ export function DashboardView({
               </div>
 
               {profile.role === 'student' ? (
-                <Link href="/dashboard/messages" className="ghost-button">
+                <Link
+                  href={
+                    profile.assigned_advisor?.id
+                      ? `/dashboard/messages?chatWith=${encodeURIComponent(
+                          profile.assigned_advisor.id
+                        )}`
+                      : '/dashboard/messages'
+                  }
+                  className="ghost-button"
+                >
                   <Icon name="message" size={14} />
                   <span>Message advisor</span>
                 </Link>
@@ -1143,7 +1300,7 @@ export function DashboardView({
                         onChange={(e) => setSelectedTargetLevel(e.target.value)}
                       >
                         <option value="all">All levels in department</option>
-                        {(selectedDeptObj?.levels ?? [100, 200, 300, 400, 500]).map(
+                        {(selectedDeptObj?.levels ?? [100, 200, 300, 400]).map(
                           (lvl) => (
                             <option key={lvl} value={String(lvl)}>
                               {lvl} Level cohort
@@ -1477,15 +1634,12 @@ export function DashboardView({
         </section>
       ) : null}
 
-      {/* PRD Workflows: Academic Complaints & Adviser Remarks (Strictly excluded for Admin) */}
-      {profile.role !== 'admin' ? (
-        <ComplaintsRemarksPanel
-          role={profile.role}
-          initialComplaints={complaints}
-          initialRemarks={adviserRemarks}
-          students={advisingStudents}
-        />
-      ) : null}
+      <StudentProfileModal
+        student={profileModalStudent}
+        open={Boolean(profileModalStudent)}
+        onClose={() => setProfileModalStudent(null)}
+        onScheduleMeeting={isAcademicStaff ? focusScheduler : undefined}
+      />
     </main>
   );
 }

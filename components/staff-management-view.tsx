@@ -34,7 +34,7 @@ export function StaffManagementView({
           <h1 className="dash-title">Staff &amp; user management</h1>
           <p className="dash-subtitle">
             Provision Deans, HODs, Lecturers, and Level Advisors, configure
-            faculties, departments, and 100L–500L cohorts, and filter staff
+            faculties, departments, and 100L–400L cohorts, and filter staff
             placements live on Supabase.
           </p>
         </div>

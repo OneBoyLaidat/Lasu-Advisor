@@ -80,6 +80,36 @@ export async function POST(request: Request) {
   const recipientId =
     chat.student_id === ctx.userId ? chat.advisor_id : chat.student_id;
 
+  const dedupCutoff = new Date(Date.now() - 10 * 1000).toISOString();
+  const { data: recentDuplicate } = await writer
+    .from('messages')
+    .select('id, chat_id, body, created_at, read_at')
+    .eq('chat_id', chat.id)
+    .eq('sender_id', ctx.userId)
+    .eq('body', body)
+    .gte('created_at', dedupCutoff)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (recentDuplicate) {
+    return NextResponse.json(
+      {
+        idempotent: true,
+        message: {
+          id: recentDuplicate.id,
+          chat_id: recentDuplicate.chat_id ?? chat.id,
+          body: recentDuplicate.body,
+          created_at: recentDuplicate.created_at,
+          read_at: recentDuplicate.read_at,
+          is_mine: true,
+          sender_name: ctx.profile.full_name,
+        },
+      },
+      { status: 200 }
+    );
+  }
+
   const { data: inserted, error: insertErr } = await writer
     .from('messages')
     .insert({

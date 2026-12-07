@@ -1,0 +1,90 @@
+import { NextResponse } from 'next/server';
+import { createClient as createAdminClient } from '@supabase/supabase-js';
+import type { Database } from '@/lib/database.types';
+import {
+  DEMO_PROFILES,
+  getDemoAuthCredentials,
+  seedDemoDataset,
+  type DemoProfileKey,
+} from '@/lib/portal/demo-seed';
+import { createClient } from '@/lib/supabase/server';
+
+export const dynamic = 'force-dynamic';
+
+const VALID_KEYS = new Set<string>(DEMO_PROFILES.map((p) => p.key));
+
+export async function POST(request: Request) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const publishable = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!url || !publishable || !serviceKey) {
+    return NextResponse.json(
+      {
+        error:
+          'Demo sign-in requires NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, and SUPABASE_SERVICE_ROLE_KEY on the server.',
+      },
+      { status: 503 }
+    );
+  }
+
+  let body: { roleKey?: string };
+  try {
+    body = (await request.json()) as { roleKey?: string };
+  } catch {
+    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+
+  const roleKey = (body.roleKey || '').trim() as DemoProfileKey;
+  if (!VALID_KEYS.has(roleKey)) {
+    return NextResponse.json({ error: 'Unknown demo profile.' }, { status: 400 });
+  }
+
+  const creds = getDemoAuthCredentials(roleKey);
+  const supabase = await createClient();
+
+  let signInResult = await supabase.auth.signInWithPassword({
+    email: creds.email,
+    password: creds.password,
+  });
+
+  if (signInResult.error || !signInResult.data.session) {
+    const service = createAdminClient<Database>(url, serviceKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    try {
+      await seedDemoDataset(service);
+    } catch (err) {
+      return NextResponse.json(
+        {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Could not provision demo profiles.',
+        },
+        { status: 500 }
+      );
+    }
+
+    signInResult = await supabase.auth.signInWithPassword({
+      email: creds.email,
+      password: creds.password,
+    });
+  }
+
+  if (signInResult.error || !signInResult.data.session) {
+    return NextResponse.json(
+      {
+        error:
+          signInResult.error?.message ||
+          'Demo sign-in did not produce an active session.',
+      },
+      { status: 401 }
+    );
+  }
+
+  return NextResponse.json({
+    ok: true,
+    redirectTo: '/dashboard',
+  });
+}

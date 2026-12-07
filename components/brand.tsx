@@ -54,7 +54,7 @@ export function BrandLogoMark({
           cx="31"
           cy="43.3"
           r="2.3"
-          stroke="var(--gold)"
+          stroke="var(--brand)"
           strokeWidth="2.3"
         />
         <path
@@ -73,7 +73,7 @@ export function BrandLogoMark({
         />
         <path
           d="M53 102 A40 40 0 0 0 97.5 49"
-          stroke="var(--gold)"
+          stroke="var(--brand)"
           strokeWidth="3.8"
           strokeLinecap="round"
         />
@@ -134,13 +134,13 @@ export function BrandLogoMark({
         {/* Upward growth arrow */}
         <path
           d="M50 74 Q69 65 84 44"
-          stroke="var(--gold)"
+          stroke="var(--brand)"
           strokeWidth="3"
           strokeLinecap="round"
         />
         <path
           d="M79 44 L88.5 38.5 L87 49.5 Z"
-          stroke="var(--gold)"
+          stroke="var(--brand)"
           strokeWidth="2.6"
           strokeLinejoin="round"
         />

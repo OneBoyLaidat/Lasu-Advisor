@@ -254,7 +254,7 @@ export async function POST(request: Request) {
     role === 'lecturer' &&
     departmentId &&
     rawLevel &&
-    [100, 200, 300, 400, 500].includes(rawLevel)
+    [100, 200, 300, 400].includes(rawLevel)
   ) {
     const now = new Date().toISOString();
     await service

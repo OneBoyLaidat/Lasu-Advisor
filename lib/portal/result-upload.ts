@@ -220,9 +220,10 @@ export async function handleStudentResultUpload(
     termId = createdTerm?.id ?? null;
   }
 
-  const levelNum =
+  const rawLevelNum =
     Number.parseInt(String(ctx.profile.level || '100').replace(/\D+/g, ''), 10) ||
     100;
+  const levelNum = Math.min(400, Math.max(100, rawLevelNum));
 
   let submissionId: string | null = null;
   if (termId) {
@@ -343,6 +344,39 @@ export async function handleStudentResultUpload(
   }
 
   const shouldNotify = finalEval.faults.length > 0;
+  const recentCutoff = new Date(Date.now() - 60 * 1000).toISOString();
+  const { data: recentDupScan } = await writer
+    .from('result_scans')
+    .select('id, notifications_dispatched')
+    .eq('student_id', ctx.userId)
+    .eq('document_name', documentName)
+    .eq('validation_status', finalEval.validationStatus)
+    .gte('created_at', recentCutoff)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (recentDupScan?.id) {
+    const recentScans = await getStudentResultScans(ctx, ctx.userId);
+    return NextResponse.json(
+      {
+        ok: true,
+        idempotent: true,
+        submissionId,
+        scanId: recentDupScan.id,
+        matricMatched: true,
+        validationStatus: finalEval.validationStatus,
+        computedGpa: finalEval.computedGpa,
+        faults: finalEval.faults,
+        anomalies: finalEval.anomalies,
+        notificationsDispatched: false,
+        recentScans,
+        ...updated,
+      },
+      { status: 200 }
+    );
+  }
+
   let scanId: string | null = null;
   const { data: scanRow } = await writer
     .from('result_scans')

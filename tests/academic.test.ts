@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateGradeFromScore,
+  COHORT_LEVELS,
   computeAcademicTrendAnalysis,
   computeDefaultLevel,
   computeStudentAcademicOverview,
@@ -21,12 +22,15 @@ test('includes 2026/2027 as the latest academic session in descending order', ()
   assert.ok(sessions.includes('2019/2020'));
 });
 
-test('places Direct Entry (DE) students at 200 Level for the 2026/2027 admission session', () => {
+test('places Direct Entry (DE) students at 200 Level and caps all cohorts at 400 Level', () => {
   const ref = new Date('2026-12-04T12:00:00Z');
+  assert.deepEqual([...COHORT_LEVELS], [100, 200, 300, 400]);
   assert.equal(computeDefaultLevel('2026/2027', 'direct_entry', ref), '200');
   assert.equal(computeDefaultLevel('2026/2027', 'utme', ref), '100');
   assert.equal(computeDefaultLevel('2025/2026', 'direct_entry', ref), '300');
   assert.equal(computeDefaultLevel('2025/2026', 'utme', ref), '200');
+  assert.equal(computeDefaultLevel('2021/2022', 'utme', ref), '400');
+  assert.equal(computeDefaultLevel('2021/2022', 'direct_entry', ref), '400');
 });
 
 test('formats entry mode labels clearly', () => {

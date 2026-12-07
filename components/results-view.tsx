@@ -1,8 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import type {
-  AdviserRemark,
   CohortStudentResultSummary,
   Profile,
   ResultCourseRow,
@@ -12,6 +12,7 @@ import type {
 } from '@/lib/types';
 import { Icon } from './icons';
 import { OcrUploader } from './ocr-uploader';
+import { StudentProfileModal } from './student-profile-modal';
 
 function SemesterCourseTable({
   courses,
@@ -92,13 +93,11 @@ export function ResultsView({
   initialOverview,
   initialCohortResults,
   initialScans = [],
-  initialRemarks = [],
 }: {
   profile: Profile;
   initialOverview: StudentAcademicOverview | null;
   initialCohortResults: CohortStudentResultSummary[];
   initialScans?: ResultScanLog[];
-  initialRemarks?: AdviserRemark[];
 }) {
   const [overview, setOverview] = useState<StudentAcademicOverview | null>(
     initialOverview
@@ -108,6 +107,8 @@ export function ResultsView({
   const [expandedMatric, setExpandedMatric] = useState<string | null>(
     initialCohortResults[0]?.matric_no ?? null
   );
+  const [profileModalStudent, setProfileModalStudent] =
+    useState<CohortStudentResultSummary | null>(null);
 
   const filteredCohort = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -240,54 +241,6 @@ export function ResultsView({
             onSubmitted={(updated) => setOverview(updated)}
             onScansUpdated={(scans) => setRecentScans(scans)}
           />
-
-          {initialRemarks.length > 0 ? (
-            <section className="card panel" id="remarks" aria-labelledby="results-remarks-heading">
-              <div className="panel-header">
-                <div className="panel-title-wrap">
-                  <div className="panel-icon">
-                    <Icon name="book" size={18} />
-                  </div>
-                  <div>
-                    <h2 className="panel-title" id="results-remarks-heading">
-                      Adviser remarks &amp; recommendations
-                    </h2>
-                    <p className="panel-copy">
-                      Notes and academic interventions logged by your advising team.
-                    </p>
-                  </div>
-                </div>
-                <span className="badge-chip mono">{initialRemarks.length} remark(s)</span>
-              </div>
-              <div className="remarks-list">
-                {initialRemarks.slice(0, 5).map((r) => (
-                  <div key={r.id} className="remark-card">
-                    <div className="meeting-card-top">
-                      <div>
-                        <strong>{r.intervention_type.replace(/_/g, ' ')}</strong>
-                        <div className="complaint-meta-line">
-                          <span>By {r.author_name}</span>
-                          {r.session ? (
-                            <span className="mono">
-                              {r.session}
-                              {r.semester ? ` · Sem ${r.semester}` : ''}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <time
-                        dateTime={r.created_at}
-                        style={{ fontSize: 11.5, color: 'var(--muted)', whiteSpace: 'nowrap' }}
-                      >
-                        {new Date(r.created_at).toLocaleDateString()}
-                      </time>
-                    </div>
-                    <p className="meeting-agenda">{r.remark}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-          ) : null}
 
           {recentScans.length > 0 ? (
             <section className="card panel" aria-labelledby="scan-history-heading">
@@ -563,7 +516,15 @@ export function ResultsView({
                       <td className="mono">
                         <strong>{student.matric_no}</strong>
                       </td>
-                      <td>{student.full_name}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="student-name-link"
+                          onClick={() => setProfileModalStudent(student)}
+                        >
+                          {student.full_name}
+                        </button>
+                      </td>
                       <td>{student.level} Level</td>
                       <td className="mono">{student.courses_passed}</td>
                       <td>
@@ -590,15 +551,33 @@ export function ResultsView({
                         </span>
                       </td>
                       <td>
-                        <button
-                          type="button"
-                          className="ghost-button"
-                          onClick={() =>
-                            setExpandedMatric(isOpen ? null : student.matric_no)
-                          }
-                        >
-                          {isOpen ? 'Hide' : 'View'}
-                        </button>
+                        <div className="table-inline-actions">
+                          <button
+                            type="button"
+                            className="ghost-button"
+                            onClick={() => setProfileModalStudent(student)}
+                          >
+                            Profile
+                          </button>
+                          <Link
+                            href={`/dashboard/messages?chatWith=${encodeURIComponent(
+                              student.user_id
+                            )}`}
+                            className="ghost-button"
+                          >
+                            <Icon name="message" size={14} />
+                            <span>Message</span>
+                          </Link>
+                          <button
+                            type="button"
+                            className="ghost-button"
+                            onClick={() =>
+                              setExpandedMatric(isOpen ? null : student.matric_no)
+                            }
+                          >
+                            {isOpen ? 'Hide' : 'Semesters'}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -610,7 +589,7 @@ export function ResultsView({
       </section>
 
       {expandedMatric ? (
-        <div className="results-stack" style={{ marginTop: 20 }}>
+        <div className="results-stack" style={{ marginTop: 24 }}>
           {(() => {
             const target = filteredCohort.find(
               (s) => s.matric_no === expandedMatric
@@ -646,6 +625,12 @@ export function ResultsView({
           })()}
         </div>
       ) : null}
+
+      <StudentProfileModal
+        student={profileModalStudent}
+        open={Boolean(profileModalStudent)}
+        onClose={() => setProfileModalStudent(null)}
+      />
     </main>
   );
 }

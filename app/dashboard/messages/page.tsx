@@ -7,7 +7,11 @@ import { MessagesView } from '@/components/messages-view';
 
 export const dynamic = 'force-dynamic';
 
-export default async function MessagesPage() {
+export default async function MessagesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ chatWith?: string }>;
+}) {
   const ctx = await getAuthenticatedPortalContext();
   if (!ctx.authenticated) {
     redirect('/');
@@ -16,13 +20,16 @@ export default async function MessagesPage() {
     return null;
   }
 
-  const { activeChats, archivedChats } = await getMessagesThreads(ctx);
+  const resolvedParams = await searchParams;
+  const chatWith = resolvedParams?.chatWith?.trim() || null;
+  const { activeChats, archivedChats } = await getMessagesThreads(ctx, chatWith);
 
   return (
     <MessagesView
       profile={ctx.profile}
       initialActiveChats={activeChats}
       initialArchivedChats={archivedChats}
+      initialChatWith={chatWith}
     />
   );
 }

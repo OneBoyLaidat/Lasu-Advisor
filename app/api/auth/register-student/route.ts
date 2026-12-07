@@ -76,7 +76,7 @@ export async function POST(request: Request) {
     10
   );
   const rawLevel = Number.parseInt(String(body.level ?? defaultLevel).replace(/\D+/g, ''), 10);
-  let levelNum = Number.isFinite(rawLevel) && rawLevel >= 100 && rawLevel <= 600
+  let levelNum = Number.isFinite(rawLevel) && [100, 200, 300, 400].includes(rawLevel)
     ? rawLevel
     : defaultLevel;
   if (entryMode === 'direct_entry' && levelNum < 200) {
