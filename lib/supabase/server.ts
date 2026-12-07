@@ -1,2 +1,20 @@
-import { createServerClient } from '@supabase/ssr'; import { cookies } from 'next/headers'; import type { Database } from '../database.types';
-export async function createClient() { const store=await cookies(); return createServerClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL!,process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,{cookies:{getAll:()=>store.getAll(),setAll:()=>{}}}); }
+import { createServerClient } from '@supabase/ssr';
+import { cookies } from 'next/headers';
+import type { Database } from '../database.types';
+
+export async function createClient() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !key) {
+    throw new Error(
+      'Supabase server configuration is missing. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY.'
+    );
+  }
+  const store = await cookies();
+  return createServerClient<Database>(url, key, {
+    cookies: {
+      getAll: () => store.getAll(),
+      setAll: () => {},
+    },
+  });
+}

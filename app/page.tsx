@@ -39,6 +39,7 @@ export default async function Home() {
     process.env.NEXT_PUBLIC_SUPABASE_URL &&
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
   ) {
+    let shouldRedirect = false;
     try {
       const supabase = await createClient();
       const {
@@ -66,11 +67,15 @@ export default async function Home() {
         }
 
         if (profile) {
-          redirect('/dashboard');
+          shouldRedirect = true;
         }
       }
     } catch {
-      // Allow rendering the public auth portal if session lookup fails or redirects.
+      // Allow rendering the public auth portal if session lookup fails.
+    }
+
+    if (shouldRedirect) {
+      redirect('/dashboard');
     }
   }
 

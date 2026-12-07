@@ -13,11 +13,15 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`${origin}/?auth_error=missing_code`);
   }
 
-  const store = await cookies();
-  const supabase = createServerClient<Database>(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
-    {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !key) {
+    return NextResponse.redirect(`${origin}/?auth_error=config_missing`);
+  }
+
+  try {
+    const store = await cookies();
+    const supabase = createServerClient<Database>(url, key, {
       cookies: {
         getAll: () => store.getAll(),
         setAll: (items) => {
@@ -26,11 +30,13 @@ export async function GET(request: Request) {
           });
         },
       },
-    }
-  );
+    });
 
-  const { error } = await supabase.auth.exchangeCodeForSession(code);
-  if (error) {
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (error) {
+      return NextResponse.redirect(`${origin}/?auth_error=callback_failed`);
+    }
+  } catch {
     return NextResponse.redirect(`${origin}/?auth_error=callback_failed`);
   }
 

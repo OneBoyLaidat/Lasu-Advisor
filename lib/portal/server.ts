@@ -160,10 +160,21 @@ export const getAuthenticatedPortalContext = cache(
     | { authenticated: true; incomplete: true; profileErrorMessage?: string }
     | ({ authenticated: true; incomplete: false } & AuthenticatedPortalContext)
   > => {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    if (!supabaseUrl || !supabaseKey) {
+      return { authenticated: false };
+    }
+
+    let supabase: Awaited<ReturnType<typeof createClient>>;
+    let user: { id: string; user_metadata?: Record<string, unknown> } | null = null;
+    try {
+      supabase = await createClient();
+      const authRes = await supabase.auth.getUser();
+      user = authRes.data.user;
+    } catch {
+      return { authenticated: false };
+    }
 
     if (!user) {
       return { authenticated: false };
