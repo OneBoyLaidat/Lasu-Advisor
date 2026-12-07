@@ -31,5 +31,7 @@ export async function GET() {
   return NextResponse.json({
     summary: data.summary,
     departments: data.scopedDepartments,
+    classCoverage: data.classCoverage,
+    lecturerRoster: data.lecturerRoster,
   });
 }

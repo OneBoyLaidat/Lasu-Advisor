@@ -1,8 +1,14 @@
 import { buildMinimalPdfTextLines } from './academic';
 
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(str: string): number {
+  return utf8Encoder.encode(str).byteLength;
+}
+
 /**
  * Builds a valid single-page PDF-1.4 byte buffer containing selectable Helvetica text lines.
- * Useful for deterministic automated tests and dummy result PDF validation workflows.
+ * Isomorphic (browser + Node) for deterministic automated tests and free dummy result PDF downloads.
  */
 export function buildMinimalPdfBuffer(lines: string[]): Uint8Array {
   const escapePdfText = (input: string) =>
@@ -29,17 +35,17 @@ export function buildMinimalPdfBuffer(lines: string[]): Uint8Array {
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
     '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
     '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-    `5 0 obj\n<< /Length ${Buffer.byteLength(streamBody, 'utf8')} >>\nstream\n${streamBody}endstream\nendobj\n`,
+    `5 0 obj\n<< /Length ${utf8ByteLength(streamBody)} >>\nstream\n${streamBody}endstream\nendobj\n`,
   ];
 
   let pdf = '%PDF-1.4\n';
   const offsets: number[] = [0];
   for (const obj of objects) {
-    offsets.push(Buffer.byteLength(pdf, 'utf8'));
+    offsets.push(utf8ByteLength(pdf));
     pdf += obj;
   }
 
-  const xrefOffset = Buffer.byteLength(pdf, 'utf8');
+  const xrefOffset = utf8ByteLength(pdf);
   pdf += `xref\n0 ${objects.length + 1}\n`;
   pdf += '0000000000 65535 f \n';
   for (let i = 1; i <= objects.length; i += 1) {
@@ -47,7 +53,7 @@ export function buildMinimalPdfBuffer(lines: string[]): Uint8Array {
   }
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
 
-  return new Uint8Array(Buffer.from(pdf, 'utf8'));
+  return utf8Encoder.encode(pdf);
 }
 
 export function buildDummyTranscriptFixtures(studentMatric: string) {

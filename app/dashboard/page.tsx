@@ -36,6 +36,8 @@ export default async function DashboardPage({
       advisingStudents={data.advisingStudents}
       scopedDepartments={data.scopedDepartments}
       recentScans={data.recentScans}
+      complaints={data.complaints}
+      adviserRemarks={data.adviserRemarks}
       adminData={data.adminData}
       deanData={data.deanData}
       hodCohorts={data.hodCohorts}

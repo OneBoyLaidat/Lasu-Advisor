@@ -12,6 +12,7 @@ import {
   type ParsedOcrCourse,
 } from '@/lib/academic';
 import { normalizeMatric } from '@/lib/identity';
+import { buildDummyTranscriptFixtures } from '@/lib/pdf-test-fixtures';
 import type {
   ResultScanFault,
   ResultScanLog,
@@ -132,11 +133,20 @@ export function OcrUploader({
     setStatus(null);
   }
 
-  function handleOcrTextChange(nextText: string) {
-    setText(nextText);
-    setParsedRows(parseOcrCourses(nextText));
-    setServerFaults(null);
-    setNotifiedServer(false);
+  function downloadSamplePassingPdf() {
+    const matricForSample = normalizedTarget || 'CSC/26/0001';
+    const fixture = buildDummyTranscriptFixtures(matricForSample).validPassing;
+    const blob = new Blob([new Uint8Array(fixture.pdfBytes)], {
+      type: 'application/pdf',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `lasu-sample-passing-${matricForSample.replace(/[^A-Z0-9]+/gi, '_')}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function updateRow(
@@ -578,6 +588,16 @@ export function OcrUploader({
           <span>{busy === 'scanning' ? 'Scanning PDF…' : 'Scan PDF / document'}</span>
         </button>
 
+        <button
+          type="button"
+          className="ghost-button"
+          disabled={busy !== 'idle'}
+          onClick={downloadSamplePassingPdf}
+        >
+          <Icon name="fileText" size={16} />
+          <span>Download sample passing PDF</span>
+        </button>
+
         {text ? (
           <button
             type="button"
@@ -630,31 +650,17 @@ export function OcrUploader({
 
       {text ? (
         <div className="ocr-review">
-          <div className="field">
-            <div className="field-header">
-              <label htmlFor="ocr-extracted-text">Extracted text</label>
-              <span className="field-hint">
-                {hasMatch
-                  ? `Matches ${normalizedTarget}`
-                  : `Mismatch (${liveEval?.extractedMatric || 'no matric found'})`}
-                {liveEval?.computedGpa !== null && liveEval?.computedGpa !== undefined
-                  ? ` · Preview GPA ${liveEval.computedGpa.toFixed(2)}`
-                  : ''}
-              </span>
-            </div>
-            <textarea
-              id="ocr-extracted-text"
-              className="ocr-textarea"
-              value={text}
-              onChange={(e) => handleOcrTextChange(e.target.value)}
-            />
-          </div>
-
           <div className="ocr-parsed-header">
             <div>
               <strong>OCR Output Preview Table</strong>
               <span>
-                Verify or adjust extracted course rows before saving to your
+                {hasMatch
+                  ? `Matriculation ${normalizedTarget} matched`
+                  : `Mismatch (${liveEval?.extractedMatric || 'no matric found'})`}
+                {liveEval?.computedGpa !== null && liveEval?.computedGpa !== undefined
+                  ? ` · Preview GPA ${liveEval.computedGpa.toFixed(2)}`
+                  : ''}
+                {' · '}Verify or adjust extracted course rows before saving to your
                 academic transcript.
               </span>
             </div>

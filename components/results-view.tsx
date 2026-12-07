@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import type {
+  AdviserRemark,
   CohortStudentResultSummary,
   Profile,
   ResultCourseRow,
@@ -91,11 +92,13 @@ export function ResultsView({
   initialOverview,
   initialCohortResults,
   initialScans = [],
+  initialRemarks = [],
 }: {
   profile: Profile;
   initialOverview: StudentAcademicOverview | null;
   initialCohortResults: CohortStudentResultSummary[];
   initialScans?: ResultScanLog[];
+  initialRemarks?: AdviserRemark[];
 }) {
   const [overview, setOverview] = useState<StudentAcademicOverview | null>(
     initialOverview
@@ -191,11 +194,100 @@ export function ResultsView({
         </section>
 
         <div className="results-stack">
+          {ov && ov.semesters.length > 0 && ov.trend_label !== 'Awaiting history' ? (
+            <section
+              className={`risk-alert-banner ${
+                ov.trend_severity === 'danger'
+                  ? 'is-danger'
+                  : ov.trend_severity === 'warning'
+                    ? 'is-warning'
+                    : ov.trend_severity === 'brand'
+                      ? 'is-nominal'
+                      : ''
+              }`}
+              style={{ marginTop: 0 }}
+              role="status"
+            >
+              <div className="risk-alert-content">
+                <div
+                  className={`risk-alert-icon ${
+                    ov.trend_severity === 'brand'
+                      ? 'is-brand'
+                      : ov.trend_severity === 'warning'
+                        ? 'is-warning'
+                        : ''
+                  }`}
+                >
+                  <Icon
+                    name={
+                      ov.trend_severity === 'danger' || ov.trend_severity === 'warning'
+                        ? 'trendingDown'
+                        : 'trendingUp'
+                    }
+                    size={20}
+                  />
+                </div>
+                <div>
+                  <h2>Academic trajectory: {ov.trend_label}</h2>
+                  <p>{ov.trend_summary}</p>
+                </div>
+              </div>
+            </section>
+          ) : null}
+
           <OcrUploader
             matricNo={profile.matric_no ?? ''}
             onSubmitted={(updated) => setOverview(updated)}
             onScansUpdated={(scans) => setRecentScans(scans)}
           />
+
+          {initialRemarks.length > 0 ? (
+            <section className="card panel" id="remarks" aria-labelledby="results-remarks-heading">
+              <div className="panel-header">
+                <div className="panel-title-wrap">
+                  <div className="panel-icon">
+                    <Icon name="book" size={18} />
+                  </div>
+                  <div>
+                    <h2 className="panel-title" id="results-remarks-heading">
+                      Adviser remarks &amp; recommendations
+                    </h2>
+                    <p className="panel-copy">
+                      Notes and academic interventions logged by your advising team.
+                    </p>
+                  </div>
+                </div>
+                <span className="badge-chip mono">{initialRemarks.length} remark(s)</span>
+              </div>
+              <div className="remarks-list">
+                {initialRemarks.slice(0, 5).map((r) => (
+                  <div key={r.id} className="remark-card">
+                    <div className="meeting-card-top">
+                      <div>
+                        <strong>{r.intervention_type.replace(/_/g, ' ')}</strong>
+                        <div className="complaint-meta-line">
+                          <span>By {r.author_name}</span>
+                          {r.session ? (
+                            <span className="mono">
+                              {r.session}
+                              {r.semester ? ` · Sem ${r.semester}` : ''}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <time
+                        dateTime={r.created_at}
+                        style={{ fontSize: 11.5, color: 'var(--muted)', whiteSpace: 'nowrap' }}
+                      >
+                        {new Date(r.created_at).toLocaleDateString()}
+                      </time>
+                    </div>
+                    <p className="meeting-agenda">{r.remark}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           {recentScans.length > 0 ? (
             <section className="card panel" aria-labelledby="scan-history-heading">
@@ -459,6 +551,7 @@ export function ResultsView({
                   <th>Carryovers</th>
                   <th>Credits</th>
                   <th>CGPA</th>
+                  <th>Trend</th>
                   <th>Transcript</th>
                 </tr>
               </thead>
@@ -487,6 +580,14 @@ export function ResultsView({
                         <strong>
                           {student.cgpa !== null ? student.cgpa.toFixed(2) : '—'}
                         </strong>
+                      </td>
+                      <td>
+                        <span
+                          className={`trend-chip tone-${student.trend_severity}`}
+                          title={student.trend_summary}
+                        >
+                          {student.trend_label}
+                        </span>
                       </td>
                       <td>
                         <button

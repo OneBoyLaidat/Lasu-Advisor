@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateGradeFromScore,
+  computeAcademicTrendAnalysis,
   computeDefaultLevel,
   computeStudentAcademicOverview,
   detectSessionAndSemester,
@@ -214,4 +215,42 @@ test('detects CGPA drop and marks student at risk when falling below Second Clas
   assert.equal(dropped.is_at_risk, true);
   assert.equal(dropped.last_semester_gpa, 0);
   assert.equal(dropped.last_semester_gpa_delta, -4.0);
+  assert.equal(dropped.trend_label, 'Rapid decline');
+  assert.equal(dropped.trend_severity, 'danger');
 });
+
+test('computes multi-semester trend categories accurately', () => {
+  const makeSem = (gpa: number, idx: number) => ({
+    key: `2025/2026::${idx}`,
+    session: '2025/2026',
+    semester: (idx === 1 ? 1 : 2) as 1 | 2,
+    label: `Sem ${idx}`,
+    gpa,
+    gpa_delta: null,
+    total_units: 12,
+    passed_units: 12,
+    courses_passed: 4,
+    carryovers: 0,
+    courses: [],
+  });
+
+  const rapid = computeAcademicTrendAnalysis([makeSem(2.1, 2), makeSem(3.1, 1)], 2.6);
+  assert.equal(rapid.label, 'Rapid decline');
+  assert.equal(rapid.severity, 'danger');
+
+  const declining = computeAcademicTrendAnalysis([makeSem(3.0, 2), makeSem(3.25, 1)], 3.12);
+  assert.equal(declining.label, 'Declining performance');
+  assert.equal(declining.severity, 'warning');
+
+  const improved = computeAcademicTrendAnalysis([makeSem(3.8, 2), makeSem(3.2, 1)], 3.5);
+  assert.equal(improved.label, 'Improvement');
+  assert.equal(improved.severity, 'brand');
+
+  const excellent = computeAcademicTrendAnalysis([makeSem(4.75, 2), makeSem(4.65, 1)], 4.7);
+  assert.equal(excellent.label, 'Excellent performance');
+  assert.equal(excellent.severity, 'brand');
+
+  const steady = computeAcademicTrendAnalysis([makeSem(3.4, 2), makeSem(3.4, 1)], 3.4);
+  assert.equal(steady.label, 'Steady');
+});
+

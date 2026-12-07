@@ -54,7 +54,10 @@ test('generates valid dummy PDF buffers and validates passing, mismatched, and a
   const studentMatric = 'CSC/24/0102';
   const fixtures = buildDummyTranscriptFixtures(studentMatric);
 
-  const passingHeader = Buffer.from(fixtures.validPassing.pdfBytes.slice(0, 8)).toString('utf8');
+  assert.ok(fixtures.validPassing.pdfBytes instanceof Uint8Array);
+  const passingHeader = new TextDecoder().decode(
+    fixtures.validPassing.pdfBytes.slice(0, 8)
+  );
   assert.equal(passingHeader, '%PDF-1.4');
 
   // 1. Valid passing transcript PDF

@@ -6,6 +6,9 @@ import { createClient } from '@/lib/supabase/browser';
 import type {
   CohortAdvisorOption,
   CohortLevelRow,
+  CoverageClassRow,
+  CoverageLecturerRow,
+  HodLecturerPerformanceRow,
   NotificationItem,
   Profile,
 } from '@/lib/types';
@@ -31,6 +34,9 @@ export function ProfileView({
   initialHodCohorts?: {
     levels: CohortLevelRow[];
     advisors: CohortAdvisorOption[];
+    classCoverage?: CoverageClassRow[];
+    lecturerRoster?: CoverageLecturerRow[];
+    lecturerPerformance?: HodLecturerPerformanceRow[];
   } | null;
 }) {
   const supabase = createClient();
@@ -415,6 +421,9 @@ export function ProfileView({
             departmentName={profile.department}
             initialLevels={initialHodCohorts?.levels}
             initialAdvisors={initialHodCohorts?.advisors}
+            initialClassCoverage={initialHodCohorts?.classCoverage}
+            initialLecturerRoster={initialHodCohorts?.lecturerRoster}
+            initialLecturerPerformance={initialHodCohorts?.lecturerPerformance}
           />
         ) : null}
 

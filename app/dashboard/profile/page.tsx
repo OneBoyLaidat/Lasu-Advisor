@@ -25,7 +25,13 @@ export default async function ProfilePage() {
       initialNotifications={ctx.notifications}
       initialHodCohorts={
         hodCohorts
-          ? { levels: hodCohorts.levels, advisors: hodCohorts.advisors }
+          ? {
+              levels: hodCohorts.levels,
+              advisors: hodCohorts.advisors,
+              classCoverage: hodCohorts.classCoverage,
+              lecturerRoster: hodCohorts.lecturerRoster,
+              lecturerPerformance: hodCohorts.lecturerPerformance,
+            }
           : null
       }
     />

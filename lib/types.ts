@@ -11,6 +11,16 @@ export type DegreeClassification =
 
 export type TrendDirection = 'up' | 'down' | 'flat' | 'none';
 
+export type AcademicTrendLabel =
+  | 'Rapid decline'
+  | 'Declining performance'
+  | 'Improvement'
+  | 'Excellent performance'
+  | 'Steady'
+  | 'Awaiting history';
+
+export type AcademicTrendSeverity = 'danger' | 'warning' | 'brand' | 'neutral';
+
 export type AdvisorSummary = {
   id?: string;
   name: string;
@@ -144,6 +154,9 @@ export type StudentAcademicOverview = {
   previous_cgpa: number | null;
   cgpa_delta: number | null;
   cgpa_trend: TrendDirection;
+  trend_label: AcademicTrendLabel;
+  trend_severity: AcademicTrendSeverity;
+  trend_summary: string;
   degree_class: DegreeClassification;
   is_at_risk: boolean;
   last_semester_gpa: number | null;
@@ -177,6 +190,9 @@ export type CohortStudentResultSummary = {
   cgpa: number | null;
   cgpa_delta: number | null;
   cgpa_trend: TrendDirection;
+  trend_label: AcademicTrendLabel;
+  trend_severity: AcademicTrendSeverity;
+  trend_summary: string;
   degree_class: DegreeClassification;
   is_at_risk: boolean;
   last_semester_gpa: number | null;
@@ -394,4 +410,99 @@ export type ResultScanLog = {
   notifications_dispatched: boolean;
   created_at: string;
 };
+
+export type CoverageClassRow = {
+  department_id: string;
+  department_name: string;
+  department_code: string;
+  level: number;
+  student_count: number;
+  assigned: boolean;
+  advisor_id: string | null;
+  advisor_name: string | null;
+  advisor_staff_id: string | null;
+};
+
+export type CoverageLecturerRow = {
+  id: string;
+  full_name: string;
+  staff_id: string | null;
+  email: string | null;
+  department_id: string | null;
+  department_name: string | null;
+  assigned_levels: number[];
+  assigned_students: number;
+  is_assigned: boolean;
+};
+
+export type HodLecturerPerformanceRow = {
+  id: string;
+  full_name: string;
+  staff_id: string;
+  email: string | null;
+  assigned_levels: number[];
+  student_count: number;
+  graded_students: number;
+  courses_taken: number;
+  courses_passed: number;
+  pass_rate: number | null;
+  avg_cgpa: number | null;
+  at_risk_count: number;
+};
+
+export type ComplaintCategory =
+  | 'academic_grading'
+  | 'missing_result'
+  | 'course_registration'
+  | 'adviser_reassignment'
+  | 'welfare_general';
+
+export type ComplaintStatus = 'open' | 'in_review' | 'resolved' | 'closed';
+
+export type StudentComplaint = {
+  id: string;
+  student_id: string;
+  student_name: string;
+  student_matric: string | null;
+  student_level: number | null;
+  department_id: string | null;
+  department_name: string | null;
+  advisor_id: string | null;
+  advisor_name: string | null;
+  category: ComplaintCategory;
+  subject: string;
+  description: string;
+  semester_label: string | null;
+  course_code: string | null;
+  status: ComplaintStatus;
+  resolution_note: string | null;
+  resolved_by_name: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type InterventionType =
+  | 'carryover_retake'
+  | 'recovery_meeting'
+  | 'workload_adjustment'
+  | 'missing_result_follow_up'
+  | 'commendation'
+  | 'general_guidance';
+
+export type AdviserRemark = {
+  id: string;
+  student_id: string;
+  student_name: string;
+  student_matric: string | null;
+  author_id: string;
+  author_name: string;
+  author_role: Role;
+  intervention_type: InterventionType;
+  remark: string;
+  session: string | null;
+  semester: 1 | 2 | null;
+  created_at: string;
+};
+
 

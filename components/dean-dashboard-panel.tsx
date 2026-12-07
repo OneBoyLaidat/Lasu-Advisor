@@ -1,16 +1,29 @@
 'use client';
 
 import { useState } from 'react';
-import type { DeanDashboardSummary, DeanDepartmentRiskRow } from '@/lib/types';
+import type {
+  CoverageClassRow,
+  CoverageLecturerRow,
+  DeanDashboardSummary,
+  DeanDepartmentRiskRow,
+} from '@/lib/types';
+import {
+  AssignmentCoverageModal,
+  type CoverageModalTab,
+} from './assignment-coverage-modal';
 import { Icon } from './icons';
 
 export function DeanDashboardPanel({
   summary,
   initialRiskBreakdown,
+  classCoverage = [],
+  lecturerRoster = [],
   onSelectDepartmentForMeeting,
 }: {
   summary: DeanDashboardSummary;
   initialRiskBreakdown: DeanDepartmentRiskRow[];
+  classCoverage?: CoverageClassRow[];
+  lecturerRoster?: CoverageLecturerRow[];
   onSelectDepartmentForMeeting?: (departmentId: string) => void;
 }) {
   const [riskModalOpen, setRiskModalOpen] = useState(false);
@@ -19,6 +32,35 @@ export function DeanDashboardPanel({
   );
   const [loadingRisk, setLoadingRisk] = useState(false);
   const [riskError, setRiskError] = useState<string | null>(null);
+
+  const [coverageOpen, setCoverageOpen] = useState(false);
+  const [coverageTab, setCoverageTab] =
+    useState<CoverageModalTab>('unassigned_levels');
+  const [liveCoverage, setLiveCoverage] =
+    useState<CoverageClassRow[]>(classCoverage);
+  const [liveRoster, setLiveRoster] =
+    useState<CoverageLecturerRow[]>(lecturerRoster);
+
+  function openCoverage(tab: CoverageModalTab) {
+    setCoverageTab(tab);
+    setCoverageOpen(true);
+    fetch('/api/dean/dashboard-summary', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            classCoverage?: CoverageClassRow[];
+            lecturerRoster?: CoverageLecturerRow[];
+          } | null
+        ) => {
+          if (data?.classCoverage) setLiveCoverage(data.classCoverage);
+          if (data?.lecturerRoster) setLiveRoster(data.lecturerRoster);
+        }
+      )
+      .catch(() => {
+        // Keep initial SSR coverage data on transient error
+      });
+  }
 
   async function openRiskBreakdown() {
     setRiskModalOpen(true);
@@ -52,7 +94,12 @@ export function DeanDashboardPanel({
         className="dean-kpi-grid"
         aria-label="Faculty Dean oversight summary cards"
       >
-        <article className="card metric-card kpi-card-brand">
+        <button
+          type="button"
+          className="card metric-card kpi-card-brand coverage-trigger-card"
+          onClick={() => openCoverage('all_lecturers')}
+          aria-haspopup="dialog"
+        >
           <div className="metric-top">
             <span className="metric-label">Total Level Advisors</span>
             <span className="metric-icon">
@@ -63,11 +110,16 @@ export function DeanDashboardPanel({
             {summary.total_level_advisors}
           </strong>
           <span className="metric-note">
-            Active across {summary.department_count} faculty dept(s)
+            Active across {summary.department_count} faculty dept(s) · Click to view roster
           </span>
-        </article>
+        </button>
 
-        <article className="card metric-card">
+        <button
+          type="button"
+          className="card metric-card coverage-trigger-card"
+          onClick={() => openCoverage('assigned_levels')}
+          aria-haspopup="dialog"
+        >
           <div className="metric-top">
             <span className="metric-label">Assigned Classes</span>
             <span className="metric-icon">
@@ -75,13 +127,18 @@ export function DeanDashboardPanel({
             </span>
           </div>
           <strong className="metric-value mono">{summary.assigned_classes}</strong>
-          <span className="metric-note">100L–500L cohorts with advisor</span>
-        </article>
+          <span className="metric-note">
+            100L–500L cohorts with advisor · Click to inspect
+          </span>
+        </button>
 
-        <article
-          className={`card metric-card ${
+        <button
+          type="button"
+          className={`card metric-card coverage-trigger-card ${
             summary.unassigned_classes > 0 ? 'kpi-card-warning' : ''
           }`}
+          onClick={() => openCoverage('unassigned_levels')}
+          aria-haspopup="dialog"
         >
           <div className="metric-top">
             <span className="metric-label">Unassigned Classes</span>
@@ -90,13 +147,18 @@ export function DeanDashboardPanel({
             </span>
           </div>
           <strong className="metric-value mono">{summary.unassigned_classes}</strong>
-          <span className="metric-note">Cohorts awaiting advisor coverage</span>
-        </article>
+          <span className="metric-note">
+            Cohorts awaiting advisor coverage · Click to inspect
+          </span>
+        </button>
 
-        <article
-          className={`card metric-card ${
+        <button
+          type="button"
+          className={`card metric-card coverage-trigger-card ${
             summary.unassigned_lecturers > 0 ? 'kpi-card-warning' : ''
           }`}
+          onClick={() => openCoverage('unassigned_lecturers')}
+          aria-haspopup="dialog"
         >
           <div className="metric-top">
             <span className="metric-label">Unassigned Lecturers</span>
@@ -107,13 +169,18 @@ export function DeanDashboardPanel({
           <strong className="metric-value mono">
             {summary.unassigned_lecturers}
           </strong>
-          <span className="metric-note">Faculty lecturers with 0 cohort duty</span>
-        </article>
+          <span className="metric-note">
+            Faculty lecturers with 0 cohort duty · Click to inspect
+          </span>
+        </button>
 
-        <article
-          className={`card metric-card ${
+        <button
+          type="button"
+          className={`card metric-card coverage-trigger-card ${
             summary.departments_without_advisor > 0 ? 'kpi-card-warning' : ''
           }`}
+          onClick={() => openCoverage('unassigned_levels')}
+          aria-haspopup="dialog"
         >
           <div className="metric-top">
             <span className="metric-label">Depts Without Advisor</span>
@@ -125,9 +192,9 @@ export function DeanDashboardPanel({
             {summary.departments_without_advisor}
           </strong>
           <span className="metric-note">
-            Departments with 0 assigned class advisors
+            Departments with 0 assigned class advisors · Click to inspect
           </span>
-        </article>
+        </button>
 
         <button
           type="button"
@@ -160,6 +227,19 @@ export function DeanDashboardPanel({
           </span>
         </button>
       </section>
+
+      <AssignmentCoverageModal
+        open={coverageOpen}
+        onClose={() => setCoverageOpen(false)}
+        title={`Faculty cohort & lecturer coverage — ${
+          summary.faculty_name || 'Assigned Faculty'
+        }`}
+        subtitle="Inspect assigned and unassigned 100L–500L level cohorts alongside unassigned lecturers across your faculty."
+        initialTab={coverageTab}
+        classCoverage={liveCoverage}
+        lecturerRoster={liveRoster}
+        showDepartmentColumn
+      />
 
       {riskModalOpen ? (
         <div

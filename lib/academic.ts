@@ -1,4 +1,6 @@
 import type {
+  AcademicTrendLabel,
+  AcademicTrendSeverity,
   DegreeClassification,
   ResultCourseRow,
   ResultScanFault,
@@ -462,12 +464,16 @@ export function computeStudentAcademicOverview(
 
   const latestSem = semesters[0] ?? null;
   const classification = getDegreeClassification(cgpa);
+  const trendAnalysis = computeAcademicTrendAnalysis(semesters, cgpa);
 
   return {
     cgpa,
     previous_cgpa: previousCgpa,
     cgpa_delta: cgpaDelta,
     cgpa_trend: cgpaTrend,
+    trend_label: trendAnalysis.label,
+    trend_severity: trendAnalysis.severity,
+    trend_summary: trendAnalysis.summary,
     degree_class: classification.label,
     is_at_risk: classification.isAtRisk,
     last_semester_gpa: latestSem ? latestSem.gpa : null,
@@ -481,6 +487,92 @@ export function computeStudentAcademicOverview(
     carryover_courses: carryoverCourses,
     semesters,
     submissions,
+  };
+}
+
+export function computeAcademicTrendAnalysis(
+  semestersNewestFirst: SemesterBreakdown[],
+  cgpa: number | null
+): {
+  label: AcademicTrendLabel;
+  severity: AcademicTrendSeverity;
+  summary: string;
+} {
+  if (semestersNewestFirst.length === 0 || cgpa === null) {
+    return {
+      label: 'Awaiting history',
+      severity: 'neutral',
+      summary: 'Upload at least two semester transcripts to unlock multi-semester trend detection.',
+    };
+  }
+
+  if (semestersNewestFirst.length === 1) {
+    const only = semestersNewestFirst[0];
+    if (cgpa >= 4.5) {
+      return {
+        label: 'Excellent performance',
+        severity: 'brand',
+        summary: `Strong baseline GPA (${only.gpa.toFixed(2)}) in First Class standing.`,
+      };
+    }
+    return {
+      label: 'Steady',
+      severity: only.gpa < AT_RISK_CGPA_CUTOFF ? 'warning' : 'neutral',
+      summary: `Baseline semester recorded (${only.gpa.toFixed(2)} GPA). Upload a second semester to track trajectory.`,
+    };
+  }
+
+  const latest = semestersNewestFirst[0];
+  const prev = semestersNewestFirst[1];
+  const third = semestersNewestFirst[2];
+  const delta = Number((latest.gpa - prev.gpa).toFixed(2));
+  const twoConsecutiveDrops =
+    third !== undefined && latest.gpa < prev.gpa && prev.gpa < third.gpa;
+
+  if (delta <= -0.5 || (twoConsecutiveDrops && delta <= -0.25)) {
+    return {
+      label: 'Rapid decline',
+      severity: 'danger',
+      summary: `Rapid GPA decline (${delta.toFixed(2)} from ${prev.gpa.toFixed(2)} to ${latest.gpa.toFixed(2)}) — immediate advising intervention recommended.`,
+    };
+  }
+
+  if (delta < -0.05) {
+    return {
+      label: 'Declining performance',
+      severity: 'warning',
+      summary: `Semester GPA declined by ${Math.abs(delta).toFixed(2)} (${prev.gpa.toFixed(2)} → ${latest.gpa.toFixed(2)}). Monitor module load and carryovers.`,
+    };
+  }
+
+  if (cgpa >= 4.5 && latest.gpa >= 4.5 && delta >= 0) {
+    return {
+      label: 'Excellent performance',
+      severity: 'brand',
+      summary: `Sustained First Class performance (${cgpa.toFixed(2)} CGPA; latest GPA ${latest.gpa.toFixed(2)}).`,
+    };
+  }
+
+  if (delta >= 0.1) {
+    return {
+      label: 'Improvement',
+      severity: 'brand',
+      summary: `Semester GPA improved by +${delta.toFixed(2)} (${prev.gpa.toFixed(2)} → ${latest.gpa.toFixed(2)}).`,
+    };
+  }
+
+  if (cgpa >= 4.5) {
+    return {
+      label: 'Excellent performance',
+      severity: 'brand',
+      summary: `Consistent First Class standing (${cgpa.toFixed(2)} CGPA).`,
+    };
+  }
+
+  return {
+    label: 'Steady',
+    severity: cgpa < AT_RISK_CGPA_CUTOFF ? 'warning' : 'neutral',
+    summary: `Steady semester pace (${prev.gpa.toFixed(2)} → ${latest.gpa.toFixed(2)} GPA).`,
   };
 }
 

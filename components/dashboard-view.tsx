@@ -5,17 +5,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/browser';
 import type {
   AdminStatsSummary,
+  AdviserRemark,
   AdvisingMeeting,
   AdvisingStudentOption,
   AtRiskStudentAlert,
   CohortAdvisorOption,
   CohortLevelRow,
   CohortStudentResultSummary,
+  CoverageClassRow,
+  CoverageLecturerRow,
   DeanDashboardSummary,
   DeanDepartmentRiskRow,
   DepartmentClassOption,
   DepartmentOption,
   FacultyOption,
+  HodLecturerPerformanceRow,
   KpiCard,
   MeetingMode,
   MeetingStatus,
@@ -26,9 +30,11 @@ import type {
   SemesterBreakdown,
   StaffMemberRecord,
   StudentAcademicOverview,
+  StudentComplaint,
 } from '@/lib/types';
 import { AdminConsole } from './admin-console';
 import { BrandLogoMark } from './brand';
+import { ComplaintsRemarksPanel } from './complaints-remarks-panel';
 import { DeanDashboardPanel } from './dean-dashboard-panel';
 import { HodCohortManager } from './hod-cohort-manager';
 import { Icon } from './icons';
@@ -186,6 +192,8 @@ export function DashboardView({
   advisingStudents,
   scopedDepartments = [],
   recentScans = [],
+  complaints = [],
+  adviserRemarks = [],
   adminData,
   deanData,
   hodCohorts,
@@ -200,6 +208,8 @@ export function DashboardView({
   advisingStudents: AdvisingStudentOption[];
   scopedDepartments?: ScopedDepartmentOption[];
   recentScans?: ResultScanLog[];
+  complaints?: StudentComplaint[];
+  adviserRemarks?: AdviserRemark[];
   adminData?: {
     stats: AdminStatsSummary;
     staff: StaffMemberRecord[];
@@ -210,10 +220,15 @@ export function DashboardView({
   deanData?: {
     summary: DeanDashboardSummary;
     riskBreakdown: DeanDepartmentRiskRow[];
+    classCoverage?: CoverageClassRow[];
+    lecturerRoster?: CoverageLecturerRow[];
   } | null;
   hodCohorts?: {
     levels: CohortLevelRow[];
     advisors: CohortAdvisorOption[];
+    classCoverage?: CoverageClassRow[];
+    lecturerRoster?: CoverageLecturerRow[];
+    lecturerPerformance?: HodLecturerPerformanceRow[];
   } | null;
   initialScheduleWith: string | null;
 }) {
@@ -563,11 +578,13 @@ export function DashboardView({
         </>
       ) : null}
 
-      {/* FACULTY DEAN VIEW: Strictly scoped to assigned faculty (6 cards + CGPA Risk Breakdown Modal, zero Create Faculty) */}
+      {/* FACULTY DEAN VIEW: Strictly scoped to assigned faculty (6 clickable cards + Coverage & Risk Modals, zero Create Faculty) */}
       {profile.role === 'dean' && deanData ? (
         <DeanDashboardPanel
           summary={deanData.summary}
           initialRiskBreakdown={deanData.riskBreakdown}
+          classCoverage={deanData.classCoverage}
+          lecturerRoster={deanData.lecturerRoster}
           onSelectDepartmentForMeeting={focusDepartmentScheduler}
         />
       ) : null}
@@ -642,6 +659,59 @@ export function DashboardView({
             <Link href="/dashboard/messages" className="ghost-button">
               <Icon name="message" size={15} />
               <span>Message advisor</span>
+            </Link>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Multi-Semester Academic Trend Alert Banner — Student */}
+      {profile.role === 'student' &&
+      studentOverview &&
+      studentOverview.semesters.length > 0 &&
+      studentOverview.trend_label !== 'Awaiting history' ? (
+        <section
+          className={`risk-alert-banner ${
+            studentOverview.trend_severity === 'danger'
+              ? 'is-danger'
+              : studentOverview.trend_severity === 'warning'
+                ? 'is-warning'
+                : studentOverview.trend_severity === 'brand'
+                  ? 'is-nominal'
+                  : ''
+          }`}
+          role="status"
+          aria-labelledby="student-trend-heading"
+        >
+          <div className="risk-alert-content">
+            <div
+              className={`risk-alert-icon ${
+                studentOverview.trend_severity === 'brand'
+                  ? 'is-brand'
+                  : studentOverview.trend_severity === 'warning'
+                    ? 'is-warning'
+                    : ''
+              }`}
+            >
+              <Icon
+                name={
+                  studentOverview.trend_severity === 'danger' ||
+                  studentOverview.trend_severity === 'warning'
+                    ? 'trendingDown'
+                    : 'trendingUp'
+                }
+                size={20}
+              />
+            </div>
+            <div>
+              <h2 id="student-trend-heading">
+                Performance trend: {studentOverview.trend_label}
+              </h2>
+              <p>{studentOverview.trend_summary}</p>
+            </div>
+          </div>
+          <div className="risk-alert-actions">
+            <Link href="/dashboard/results" className="ghost-button">
+              <span>View semesters</span>
             </Link>
           </div>
         </section>
@@ -765,13 +835,16 @@ export function DashboardView({
         </section>
       ) : null}
 
-      {/* HOD Exclusive: Level Cohort Assignment Console */}
+      {/* HOD Exclusive: Level Cohort Assignment & Lecturer Pass Rate Console */}
       {profile.role === 'hod' ? (
         <div style={{ marginTop: 20 }}>
           <HodCohortManager
             departmentName={profile.department}
             initialLevels={hodCohorts?.levels}
             initialAdvisors={hodCohorts?.advisors}
+            initialClassCoverage={hodCohorts?.classCoverage}
+            initialLecturerRoster={hodCohorts?.lecturerRoster}
+            initialLecturerPerformance={hodCohorts?.lecturerPerformance}
           />
         </div>
       ) : null}
@@ -876,8 +949,11 @@ export function DashboardView({
                               ) : null}
                             </div>
                             <span className="dash-sem-meta">
-                              {st.level} Level · {st.degree_class} · {st.courses_passed}{' '}
-                              passed · {st.carryovers} carryover
+                              {st.level} Level · {st.degree_class}
+                              {st.trend_label && st.trend_label !== 'Awaiting history'
+                                ? ` · ${st.trend_label}`
+                                : ''}{' '}
+                              · {st.courses_passed} passed · {st.carryovers} carryover
                               {st.carryovers === 1 ? '' : 's'}
                             </span>
                           </div>
@@ -1399,6 +1475,16 @@ export function DashboardView({
             </div>
           </article>
         </section>
+      ) : null}
+
+      {/* PRD Workflows: Academic Complaints & Adviser Remarks (Strictly excluded for Admin) */}
+      {profile.role !== 'admin' ? (
+        <ComplaintsRemarksPanel
+          role={profile.role}
+          initialComplaints={complaints}
+          initialRemarks={adviserRemarks}
+          students={advisingStudents}
+        />
       ) : null}
     </main>
   );

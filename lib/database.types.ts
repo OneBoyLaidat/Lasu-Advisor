@@ -114,6 +114,44 @@ type ResultSubmissionRow = {
   reviewed_by: string | null;
   reviewed_at: string | null;
 };
+type StudentComplaintRow = {
+  id: string;
+  student_id: string;
+  department_id: string | null;
+  advisor_id: string | null;
+  category:
+    | 'academic_grading'
+    | 'missing_result'
+    | 'course_registration'
+    | 'adviser_reassignment'
+    | 'welfare_general';
+  subject: string;
+  description: string;
+  semester_label: string | null;
+  course_code: string | null;
+  status: 'open' | 'in_review' | 'resolved' | 'closed';
+  resolution_note: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+type AdviserRemarkRow = {
+  id: string;
+  student_id: string;
+  author_id: string;
+  intervention_type:
+    | 'carryover_retake'
+    | 'recovery_meeting'
+    | 'workload_adjustment'
+    | 'missing_result_follow_up'
+    | 'commendation'
+    | 'general_guidance';
+  remark: string;
+  session: string | null;
+  semester: number | null;
+  created_at: string;
+};
 type ResultCourseRow = {
   id: string;
   submission_id: string;
@@ -188,6 +226,34 @@ export type Database = {
           response_note?: string | null;
           created_at?: string;
           updated_at?: string;
+        }
+      >;
+      student_complaints: Table<
+        StudentComplaintRow,
+        Omit<
+          StudentComplaintRow,
+          | 'id'
+          | 'status'
+          | 'resolution_note'
+          | 'resolved_by'
+          | 'resolved_at'
+          | 'created_at'
+          | 'updated_at'
+        > & {
+          id?: string;
+          status?: 'open' | 'in_review' | 'resolved' | 'closed';
+          resolution_note?: string | null;
+          resolved_by?: string | null;
+          resolved_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      adviser_remarks: Table<
+        AdviserRemarkRow,
+        Omit<AdviserRemarkRow, 'id' | 'created_at'> & {
+          id?: string;
+          created_at?: string;
         }
       >;
       messages: Table<
