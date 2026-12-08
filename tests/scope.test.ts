@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  isSchemaCacheMissingTableError,
+  makeDirectChatId,
+  parseDirectChatPartnerId,
   resolveDirectChatPermission,
   validateCohortAssignment,
 } from '../lib/scope';
+import { shouldSeedMissingRecord } from '../lib/portal/demo-seed';
 
 const FAC_1 = 'fac-computing';
 const FAC_2 = 'fac-engineering';
@@ -11,7 +15,7 @@ const DEPT_CSC = 'dept-csc';
 const DEPT_DAS = 'dept-das';
 const DEPT_SWE = 'dept-swe';
 
-test('validateCohortAssignment enforces same-department matching, 100L-400L bounds, and 1-level-per-lecturer', () => {
+test('validateCohortAssignment enforces same-department matching, 100L-400L bounds, lecturers-only role, and 1-level-per-lecturer', () => {
   // 1. Cross-department assignment blocked (CSC lecturer -> DAS cohort)
   const crossDept = validateCohortAssignment({
     actorRole: 'hod',
@@ -54,7 +58,23 @@ test('validateCohortAssignment enforces same-department matching, 100L-400L boun
   assert.equal(level500.ok, false);
   if (!level500.ok) assert.equal(level500.status, 400);
 
-  // 4. Lecturer already assigned to 300L blocked from 200L until unassigned first
+  // 4. HOD profile cannot be assigned as a cohort level advisor (lecturers only)
+  const hodAsAdvisor = validateCohortAssignment({
+    actorRole: 'hod',
+    actorDepartmentId: DEPT_CSC,
+    targetDepartmentId: DEPT_CSC,
+    targetLevel: 200,
+    lecturerDepartmentId: DEPT_CSC,
+    lecturerRole: 'hod',
+    lecturerExistingActiveLevels: [],
+  });
+  assert.equal(hodAsAdvisor.ok, false);
+  if (!hodAsAdvisor.ok) {
+    assert.equal(hodAsAdvisor.status, 400);
+    assert.match(hodAsAdvisor.error, /Only departmental lecturers/i);
+  }
+
+  // 5. Lecturer already assigned to 300L blocked from 200L until unassigned first
   const twoLevels = validateCohortAssignment({
     actorRole: 'hod',
     actorDepartmentId: DEPT_CSC,
@@ -70,7 +90,7 @@ test('validateCohortAssignment enforces same-department matching, 100L-400L boun
     assert.match(twoLevels.error, /already assigned to 300 Level/i);
   }
 
-  // 5. Valid same-department assignment
+  // 6. Valid same-department assignment
   const valid = validateCohortAssignment({
     actorRole: 'hod',
     actorDepartmentId: DEPT_SWE,
@@ -82,7 +102,7 @@ test('validateCohortAssignment enforces same-department matching, 100L-400L boun
   });
   assert.deepEqual(valid, { ok: true, idempotentNoOp: false });
 
-  // 6. Idempotent re-assignment to same level
+  // 7. Idempotent re-assignment to same level
   const idempotent = validateCohortAssignment({
     actorRole: 'hod',
     actorDepartmentId: DEPT_SWE,
@@ -152,6 +172,12 @@ test('resolveDirectChatPermission enforces strict 5-department isolation and dir
     chatKind: 'student_advisor',
   });
 
+  // Student cannot treat an HOD as a level advisor
+  const stuToHod = resolveDirectChatPermission(studentCsc, hodCsc, {
+    actorResolvedAdvisorId: 'hod-csc',
+  });
+  assert.equal(stuToHod.allowed, false);
+
   // Student blocked from messaging another department's lecturer
   const stuToOtherDept = resolveDirectChatPermission(studentCsc, lecDas, {
     actorResolvedAdvisorId: 'lec-csc-300',
@@ -202,4 +228,41 @@ test('resolveDirectChatPermission enforces strict 5-department isolation and dir
     }).allowed,
     false
   );
+});
+
+test('schema-cache error detection and direct chat fallback ID helpers work reliably', () => {
+  assert.equal(
+    isSchemaCacheMissingTableError({
+      code: 'PGRST205',
+      message: "Could not find the table 'public.chats' in the schema cache",
+    }),
+    true
+  );
+  assert.equal(
+    isSchemaCacheMissingTableError({
+      code: '42P01',
+      message: 'relation "public.chats" does not exist',
+    }),
+    true
+  );
+  assert.equal(
+    isSchemaCacheMissingTableError({
+      code: '23505',
+      message: 'duplicate key value violates unique constraint',
+    }),
+    false
+  );
+  assert.equal(isSchemaCacheMissingTableError(null), false);
+
+  const syntheticId = makeDirectChatId('user-123');
+  assert.equal(syntheticId, 'direct:user-123');
+  assert.equal(parseDirectChatPartnerId(syntheticId), 'user-123');
+  assert.equal(parseDirectChatPartnerId('00000000-0000-0000-0000-000000000001'), null);
+});
+
+test('shouldSeedMissingRecord preserves existing test profile data without overwriting', () => {
+  const existing = new Set(['profile-1', 'student-1']);
+  assert.equal(shouldSeedMissingRecord(existing, 'profile-1'), false);
+  assert.equal(shouldSeedMissingRecord(existing, 'student-1'), false);
+  assert.equal(shouldSeedMissingRecord(existing, 'profile-2'), true);
 });

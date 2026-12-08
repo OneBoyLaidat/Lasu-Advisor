@@ -75,7 +75,7 @@ export async function POST(request: Request) {
       auth: { autoRefreshToken: false, persistSession: false },
     });
     try {
-      await seedDemoDataset(service);
+      await seedDemoDataset(service, { syncAuthEmail: creds.email });
     } catch (err) {
       return NextResponse.json(
         {

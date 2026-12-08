@@ -289,27 +289,31 @@ export async function POST(request: Request) {
 
         const cohortStudentIds = (cohortStudents ?? []).map((s) => s.user_id);
         if (cohortStudentIds.length > 0) {
-          await service
-            .from('chats')
-            .update({
-              status: 'archived',
-              archived_at: now,
-              archived_reason: `${rawLevel} Level advisor assigned`,
-              updated_at: now,
-            })
-            .in('student_id', cohortStudentIds)
-            .eq('chat_kind', 'student_advisor')
-            .eq('status', 'active')
-            .neq('advisor_id', createdAuth.user.id);
+          try {
+            await service
+              .from('chats')
+              .update({
+                status: 'archived',
+                archived_at: now,
+                archived_reason: `${rawLevel} Level advisor assigned`,
+                updated_at: now,
+              })
+              .in('student_id', cohortStudentIds)
+              .eq('chat_kind', 'student_advisor')
+              .eq('status', 'active')
+              .neq('advisor_id', createdAuth.user.id);
 
-          await service.from('chats').insert(
-            cohortStudentIds.map((sid) => ({
-              student_id: sid,
-              advisor_id: createdAuth.user.id,
-              chat_kind: 'student_advisor' as const,
-              status: 'active' as const,
-            }))
-          );
+            await service.from('chats').insert(
+              cohortStudentIds.map((sid) => ({
+                student_id: sid,
+                advisor_id: createdAuth.user.id,
+                chat_kind: 'student_advisor' as const,
+                status: 'active' as const,
+              }))
+            );
+          } catch {
+            // Non-blocking if chats table is awaiting schema cache reload
+          }
 
           await service
             .from('student_profiles')

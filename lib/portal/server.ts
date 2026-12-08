@@ -9,7 +9,11 @@ import {
   getDegreeClassification,
 } from '@/lib/academic';
 import { normalizeMatric } from '@/lib/identity';
-import { resolveDirectChatPermission } from '@/lib/scope';
+import {
+  isSchemaCacheMissingTableError,
+  makeDirectChatId,
+  resolveDirectChatPermission,
+} from '@/lib/scope';
 import type { Database } from '@/lib/database.types';
 import type {
   AdminStatsSummary,
@@ -124,7 +128,7 @@ async function resolveAssignedAdvisorForStudent(
     if (
       explicitAdv &&
       explicitAdv.department_id === departmentId &&
-      (explicitAdv.role === 'lecturer' || explicitAdv.role === 'hod')
+      explicitAdv.role === 'lecturer'
     ) {
       adv = explicitAdv;
     }
@@ -151,7 +155,7 @@ async function resolveAssignedAdvisorForStudent(
       if (
         cohortAdv &&
         cohortAdv.department_id === departmentId &&
-        (cohortAdv.role === 'lecturer' || cohortAdv.role === 'hod')
+        cohortAdv.role === 'lecturer'
       ) {
         adv = cohortAdv;
       }
@@ -1277,7 +1281,7 @@ export async function getHodCohortManagementData(
         .from('profiles')
         .select('id, full_name, staff_id, email, role')
         .eq('department_id', ctx.departmentId)
-        .in('role', ['lecturer', 'hod']),
+        .eq('role', 'lecturer'),
       ctx.reader
         .from('adviser_assignments')
         .select('lecturer_id, level, admission_session, starts_at')
@@ -2393,13 +2397,27 @@ export async function getDashboardOverviewData(
   };
 }
 
+export async function tryReloadChatsSchema(
+  ctx: AuthenticatedPortalContext
+): Promise<void> {
+  const client = ctx.service ?? ctx.supabase;
+  try {
+    await client.rpc('reload_pgrst_schema');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  } catch {
+    // Ignore if RPC has not yet been deployed to the target Postgres instance
+  }
+}
+
 export async function ensureActiveStudentAdvisorChat(
   ctx: AuthenticatedPortalContext,
   studentId: string,
   advisorId: string
 ): Promise<string | null> {
   const writer = ctx.service ?? ctx.supabase;
-  const { data: existing } = await writer
+  const fallbackPartnerId = studentId === ctx.userId ? advisorId : studentId;
+
+  let existingRes = await writer
     .from('chats')
     .select('id')
     .eq('student_id', studentId)
@@ -2408,15 +2426,34 @@ export async function ensureActiveStudentAdvisorChat(
     .eq('status', 'active')
     .maybeSingle();
 
-  if (existing?.id) return existing.id;
+  if (existingRes.error && isSchemaCacheMissingTableError(existingRes.error, 'chats')) {
+    await tryReloadChatsSchema(ctx);
+    existingRes = await writer
+      .from('chats')
+      .select('id')
+      .eq('student_id', studentId)
+      .eq('advisor_id', advisorId)
+      .eq('chat_kind', 'student_advisor')
+      .eq('status', 'active')
+      .maybeSingle();
+    if (existingRes.error && isSchemaCacheMissingTableError(existingRes.error, 'chats')) {
+      return makeDirectChatId(fallbackPartnerId);
+    }
+  }
 
-  const { data: anyActive } = await writer
+  if (existingRes.data?.id) return existingRes.data.id;
+
+  const { data: anyActive, error: anyActiveErr } = await writer
     .from('chats')
     .select('id, advisor_id')
     .eq('student_id', studentId)
     .eq('chat_kind', 'student_advisor')
     .eq('status', 'active')
     .maybeSingle();
+
+  if (anyActiveErr && isSchemaCacheMissingTableError(anyActiveErr, 'chats')) {
+    return makeDirectChatId(fallbackPartnerId);
+  }
 
   if (anyActive?.id) {
     if (anyActive.advisor_id === advisorId) return anyActive.id;
@@ -2430,7 +2467,7 @@ export async function ensureActiveStudentAdvisorChat(
       .eq('id', anyActive.id);
   }
 
-  const { data: created } = await writer
+  const { data: created, error: createErr } = await writer
     .from('chats')
     .insert({
       student_id: studentId,
@@ -2440,6 +2477,10 @@ export async function ensureActiveStudentAdvisorChat(
     })
     .select('id')
     .maybeSingle();
+
+  if (createErr && isSchemaCacheMissingTableError(createErr, 'chats')) {
+    return makeDirectChatId(fallbackPartnerId);
+  }
 
   return created?.id ?? null;
 }
@@ -2520,7 +2561,7 @@ export async function ensureAuthorizedDirectChat(
     return { ok: true, chatId, partnerId: targetProfile.id };
   }
 
-  const { data: existingStaffChat } = await writer
+  let existingStaffRes = await writer
     .from('chats')
     .select('id')
     .or(
@@ -2530,8 +2571,35 @@ export async function ensureAuthorizedDirectChat(
     .limit(1)
     .maybeSingle();
 
-  if (existingStaffChat?.id) {
-    return { ok: true, chatId: existingStaffChat.id, partnerId: targetProfile.id };
+  if (
+    existingStaffRes.error &&
+    isSchemaCacheMissingTableError(existingStaffRes.error, 'chats')
+  ) {
+    await tryReloadChatsSchema(ctx);
+    existingStaffRes = await writer
+      .from('chats')
+      .select('id')
+      .or(
+        `and(student_id.eq.${ctx.userId},advisor_id.eq.${targetProfile.id}),and(student_id.eq.${targetProfile.id},advisor_id.eq.${ctx.userId})`
+      )
+      .eq('status', 'active')
+      .limit(1)
+      .maybeSingle();
+
+    if (
+      existingStaffRes.error &&
+      isSchemaCacheMissingTableError(existingStaffRes.error, 'chats')
+    ) {
+      return {
+        ok: true,
+        chatId: makeDirectChatId(targetProfile.id),
+        partnerId: targetProfile.id,
+      };
+    }
+  }
+
+  if (existingStaffRes.data?.id) {
+    return { ok: true, chatId: existingStaffRes.data.id, partnerId: targetProfile.id };
   }
 
   const { data: createdStaffChat, error: createErr } = await writer
@@ -2545,6 +2613,14 @@ export async function ensureAuthorizedDirectChat(
     .select('id')
     .maybeSingle();
 
+  if (createErr && isSchemaCacheMissingTableError(createErr, 'chats')) {
+    return {
+      ok: true,
+      chatId: makeDirectChatId(targetProfile.id),
+      partnerId: targetProfile.id,
+    };
+  }
+
   if (createErr || !createdStaffChat?.id) {
     return {
       ok: false,
@@ -2554,6 +2630,240 @@ export async function ensureAuthorizedDirectChat(
   }
 
   return { ok: true, chatId: createdStaffChat.id, partnerId: targetProfile.id };
+}
+
+async function getFallbackMessageThreads(
+  ctx: AuthenticatedPortalContext,
+  ensureChatWithUserId?: string | null
+): Promise<{
+  activeChats: ChatThread[];
+  archivedChats: ChatThread[];
+  ensuredChatId: string | null;
+}> {
+  const authorizedPartnerIds = new Set<string>();
+  let ensuredChatId: string | null = null;
+
+  if (ctx.profile.role === 'student') {
+    const advisorId = await resolveAdvisorIdForStudent(ctx, ctx.userId);
+    if (advisorId) {
+      authorizedPartnerIds.add(advisorId);
+      if (ensureChatWithUserId === advisorId) {
+        ensuredChatId = makeDirectChatId(advisorId);
+      }
+    }
+  } else if (ctx.profile.role === 'lecturer') {
+    const [studentIds, hodRes] = await Promise.all([
+      getScopedStudentIds(ctx),
+      ctx.departmentId
+        ? ctx.reader
+            .from('profiles')
+            .select('id')
+            .eq('role', 'hod')
+            .eq('department_id', ctx.departmentId)
+        : Promise.resolve({ data: [] }),
+    ]);
+    for (const sid of studentIds) authorizedPartnerIds.add(sid);
+    for (const h of hodRes.data ?? []) {
+      if (h.id !== ctx.userId) authorizedPartnerIds.add(h.id);
+    }
+  } else if (ctx.profile.role === 'hod') {
+    const [{ data: deptStaff }, { data: deptStudents }, { data: deans }] =
+      await Promise.all([
+        ctx.departmentId
+          ? ctx.reader
+              .from('profiles')
+              .select('id')
+              .eq('department_id', ctx.departmentId)
+              .eq('role', 'lecturer')
+          : Promise.resolve({ data: [] }),
+        ctx.departmentId
+          ? ctx.reader
+              .from('profiles')
+              .select('id')
+              .eq('department_id', ctx.departmentId)
+              .eq('role', 'student')
+          : Promise.resolve({ data: [] }),
+        ctx.facultyId
+          ? ctx.reader
+              .from('profiles')
+              .select('id')
+              .eq('faculty_id', ctx.facultyId)
+              .eq('role', 'dean')
+          : Promise.resolve({ data: [] }),
+      ]);
+    for (const peer of [...(deptStaff ?? []), ...(deans ?? []), ...(deptStudents ?? [])]) {
+      if (peer.id !== ctx.userId) authorizedPartnerIds.add(peer.id);
+    }
+  } else if (ctx.profile.role === 'dean' && ctx.facultyId) {
+    const [{ data: hods }, { data: lecturers }, { data: facStudents }] =
+      await Promise.all([
+        ctx.reader
+          .from('profiles')
+          .select('id')
+          .eq('faculty_id', ctx.facultyId)
+          .eq('role', 'hod'),
+        ctx.reader
+          .from('profiles')
+          .select('id')
+          .eq('faculty_id', ctx.facultyId)
+          .eq('role', 'lecturer'),
+        ctx.reader
+          .from('profiles')
+          .select('id')
+          .eq('faculty_id', ctx.facultyId)
+          .eq('role', 'student')
+          .limit(80),
+      ]);
+    for (const peer of [...(hods ?? []), ...(lecturers ?? []), ...(facStudents ?? [])]) {
+      if (peer.id !== ctx.userId) authorizedPartnerIds.add(peer.id);
+    }
+  } else if (ctx.profile.role === 'admin') {
+    const { data: staff } = await ctx.reader
+      .from('profiles')
+      .select('id')
+      .neq('id', ctx.userId)
+      .in('role', ['dean', 'hod', 'lecturer'])
+      .limit(25);
+    for (const s of staff ?? []) {
+      authorizedPartnerIds.add(s.id);
+    }
+  }
+
+  if (ensureChatWithUserId && ensureChatWithUserId !== ctx.userId && !ensuredChatId) {
+    if (authorizedPartnerIds.has(ensureChatWithUserId)) {
+      ensuredChatId = makeDirectChatId(ensureChatWithUserId);
+    } else {
+      const check = await ensureAuthorizedDirectChat(ctx, ensureChatWithUserId);
+      if (check.ok) {
+        authorizedPartnerIds.add(check.partnerId);
+        ensuredChatId = check.chatId;
+      }
+    }
+  }
+
+  const { data: directMessages } = await ctx.reader
+    .from('messages')
+    .select('id, sender_id, recipient_id, body, created_at, read_at')
+    .or(`sender_id.eq.${ctx.userId},recipient_id.eq.${ctx.userId}`)
+    .order('created_at', { ascending: true });
+
+  for (const m of directMessages ?? []) {
+    const partnerId = m.sender_id === ctx.userId ? m.recipient_id : m.sender_id;
+    if (partnerId && partnerId !== ctx.userId) {
+      authorizedPartnerIds.add(partnerId);
+    }
+  }
+
+  const partnerIds = Array.from(authorizedPartnerIds);
+  if (partnerIds.length === 0) {
+    return { activeChats: [], archivedChats: [], ensuredChatId };
+  }
+
+  const [partnersRes, partnerStudentsRes, deptsRes, facsRes] = await Promise.all([
+    ctx.reader
+      .from('profiles')
+      .select('id, full_name, role, email, staff_id, department_id, faculty_id')
+      .in('id', partnerIds),
+    ctx.reader
+      .from('student_profiles')
+      .select('user_id, matric_no, level, admission_session')
+      .in('user_id', partnerIds),
+    ctx.reader.from('departments').select('id, name'),
+    ctx.reader.from('faculties').select('id, name'),
+  ]);
+
+  const deptNameMap = new Map((deptsRes.data ?? []).map((d) => [d.id, d.name]));
+  const facNameMap = new Map((facsRes.data ?? []).map((f) => [f.id, f.name]));
+  const studentMetaMap = new Map(
+    (partnerStudentsRes.data ?? []).map((s) => [s.user_id, s])
+  );
+  const partnerMap = new Map((partnersRes.data ?? []).map((p) => [p.id, p]));
+
+  const messagesByPartner = new Map<string, ChatMessage[]>();
+  const unreadByPartner = new Map<string, number>();
+
+  for (const m of directMessages ?? []) {
+    const partnerId = m.sender_id === ctx.userId ? m.recipient_id : m.sender_id;
+    if (!partnerId || partnerId === ctx.userId) continue;
+    const syntheticChatId = makeDirectChatId(partnerId);
+    const isMine = m.sender_id === ctx.userId;
+    const senderProfile = isMine ? null : partnerMap.get(m.sender_id);
+    const list = messagesByPartner.get(partnerId) ?? [];
+    list.push({
+      id: m.id,
+      chat_id: syntheticChatId,
+      body: m.body,
+      created_at: m.created_at,
+      read_at: m.read_at,
+      is_mine: isMine,
+      sender_name: isMine
+        ? ctx.profile.full_name
+        : senderProfile?.full_name || 'Advisor',
+    });
+    messagesByPartner.set(partnerId, list);
+
+    if (!isMine && m.recipient_id === ctx.userId && !m.read_at) {
+      unreadByPartner.set(partnerId, (unreadByPartner.get(partnerId) ?? 0) + 1);
+    }
+  }
+
+  const fallbackUpdatedAt = new Date().toISOString();
+  const threads: ChatThread[] = partnerIds
+    .map((partnerId): ChatThread | null => {
+      const p = partnerMap.get(partnerId);
+      if (!p) return null;
+      const sp = studentMetaMap.get(partnerId);
+      const msgs = messagesByPartner.get(partnerId) ?? [];
+      const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+      const syntheticChatId = makeDirectChatId(partnerId);
+
+      return {
+        id: syntheticChatId,
+        status: 'active',
+        archived_at: null,
+        archived_reason: null,
+        updated_at: last?.created_at || fallbackUpdatedAt,
+        unread_count: unreadByPartner.get(partnerId) ?? 0,
+        partner: {
+          user_id: partnerId,
+          name: p.full_name,
+          role: p.role,
+          role_label: roleDisplayLabel(p.role),
+          identifier: p.role === 'student' ? sp?.matric_no ?? null : p.staff_id,
+          department: p.department_id ? deptNameMap.get(p.department_id) ?? null : null,
+          faculty: p.faculty_id ? facNameMap.get(p.faculty_id) ?? null : null,
+          level: sp?.level ? `${sp.level} Level` : null,
+          admission_session: sp?.admission_session ?? null,
+          email: p.email,
+        },
+        last_message: last
+          ? {
+              body: last.body,
+              created_at: last.created_at,
+              is_mine: last.is_mine,
+            }
+          : null,
+        messages: msgs,
+      };
+    })
+    .filter((t): t is ChatThread => t !== null)
+    .sort((a, b) => {
+      const aHasMsg = a.last_message ? 1 : 0;
+      const bHasMsg = b.last_message ? 1 : 0;
+      if (aHasMsg !== bHasMsg) return bHasMsg - aHasMsg;
+      if (aHasMsg && bHasMsg) {
+        return (
+          new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+        );
+      }
+      return a.partner.name.localeCompare(b.partner.name);
+    });
+
+  return {
+    activeChats: threads,
+    archivedChats: [],
+    ensuredChatId,
+  };
 }
 
 export async function getMessagesThreads(
@@ -2566,13 +2876,26 @@ export async function getMessagesThreads(
 }> {
   const writer = ctx.service ?? ctx.supabase;
 
-  const { data: initialChats } = await ctx.reader
+  let chatsQuery = await ctx.reader
     .from('chats')
     .select('id, student_id, advisor_id, chat_kind, status, archived_at, archived_reason, updated_at')
     .or(`student_id.eq.${ctx.userId},advisor_id.eq.${ctx.userId}`)
     .order('updated_at', { ascending: false });
 
-  let chatRows = initialChats ?? [];
+  if (chatsQuery.error && isSchemaCacheMissingTableError(chatsQuery.error, 'chats')) {
+    await tryReloadChatsSchema(ctx);
+    chatsQuery = await ctx.reader
+      .from('chats')
+      .select('id, student_id, advisor_id, chat_kind, status, archived_at, archived_reason, updated_at')
+      .or(`student_id.eq.${ctx.userId},advisor_id.eq.${ctx.userId}`)
+      .order('updated_at', { ascending: false });
+
+    if (chatsQuery.error && isSchemaCacheMissingTableError(chatsQuery.error, 'chats')) {
+      return getFallbackMessageThreads(ctx, ensureChatWithUserId);
+    }
+  }
+
+  let chatRows = chatsQuery.data ?? [];
   let createdAny = false;
   let ensuredChatId: string | null = null;
 
@@ -2774,7 +3097,10 @@ export async function getMessagesThreads(
     }
 
     if (inserts.length > 0) {
-      await writer.from('chats').insert(inserts);
+      const { error: batchInsertErr } = await writer.from('chats').insert(inserts);
+      if (batchInsertErr && isSchemaCacheMissingTableError(batchInsertErr, 'chats')) {
+        return getFallbackMessageThreads(ctx, ensureChatWithUserId);
+      }
       createdAny = true;
     }
 
@@ -2793,11 +3119,14 @@ export async function getMessagesThreads(
   }
 
   if (createdAny) {
-    const { data: reloadedChats } = await ctx.reader
+    const { data: reloadedChats, error: reloadErr } = await ctx.reader
       .from('chats')
       .select('id, student_id, advisor_id, chat_kind, status, archived_at, archived_reason, updated_at')
       .or(`student_id.eq.${ctx.userId},advisor_id.eq.${ctx.userId}`)
       .order('updated_at', { ascending: false });
+    if (reloadErr && isSchemaCacheMissingTableError(reloadErr, 'chats')) {
+      return getFallbackMessageThreads(ctx, ensureChatWithUserId);
+    }
     chatRows = reloadedChats ?? chatRows;
   }
 

@@ -302,6 +302,11 @@ export type Database = {
         Returns: Array<{ id: string; sender_name: string; body: string; created_at: string; read_at: string | null }>;
       };
       send_message: { Args: { recipient: string; body: string }; Returns: string };
+      reload_pgrst_schema: { Args: Record<string, never>; Returns: boolean };
+      unassign_cohort_advisor: {
+        Args: { target_level: number; reason?: string | null };
+        Returns: Json;
+      };
       submit_ocr_result: { Args: { ocr_text: string; document_name: string; term_id?: string | null }; Returns: string };
     };
     Enums: { advisor_role: Role; result_status: 'verified' | 'submitted' | 'reviewed' | 'rejected' };

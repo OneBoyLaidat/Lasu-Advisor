@@ -4063,6 +4063,75 @@ textarea:focus {
   }
 }
 
+.hod-lecturer-picker {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.hod-lecturer-picker-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hod-lecturer-picker-head > div {
+  display: grid;
+  gap: 2px;
+}
+
+.hod-lecturer-picker-head strong {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.hod-lecturer-picker-head span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.hod-lecturer-picker-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.hod-lecturer-picker-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  transition: border-color 0.15s ease;
+}
+
+.hod-lecturer-picker-card.is-selected {
+  border-color: var(--brand);
+}
+
+.hod-lecturer-picker-meta {
+  display: grid;
+  gap: 2px;
+}
+
+.hod-lecturer-picker-meta strong {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.hod-lecturer-picker-meta span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+
 
 
 

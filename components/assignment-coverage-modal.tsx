@@ -21,6 +21,7 @@ export function AssignmentCoverageModal({
   showDepartmentColumn = false,
   onAssignLevel,
   onAssignLecturer,
+  onUnassignLevel,
 }: {
   open: boolean;
   onClose: () => void;
@@ -32,6 +33,7 @@ export function AssignmentCoverageModal({
   showDepartmentColumn?: boolean;
   onAssignLevel?: (level: number) => void;
   onAssignLecturer?: (staffId: string) => void;
+  onUnassignLevel?: (level: number, advisorName: string | null) => void;
 }) {
   const [activeTab, setActiveTab] = useState<CoverageModalTab>(initialTab);
   const [search, setSearch] = useState('');
@@ -276,18 +278,34 @@ export function AssignmentCoverageModal({
                           <span style={{ color: 'var(--muted)' }}>Awaiting HOD assignment</span>
                         )}
                       </td>
-                      {onAssignLevel ? (
+                      {onAssignLevel || onUnassignLevel ? (
                         <td>
-                          <button
-                            type="button"
-                            className="secondary-button"
-                            onClick={() => {
-                              onAssignLevel(row.level);
-                              onClose();
-                            }}
-                          >
-                            {row.assigned ? 'Reassign' : 'Assign'}
-                          </button>
+                          <div className="table-inline-actions">
+                            {onAssignLevel ? (
+                              <button
+                                type="button"
+                                className="secondary-button"
+                                onClick={() => {
+                                  onAssignLevel(row.level);
+                                  onClose();
+                                }}
+                              >
+                                {row.assigned ? 'Reassign' : 'Assign'}
+                              </button>
+                            ) : null}
+                            {row.assigned && onUnassignLevel ? (
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                onClick={() => {
+                                  onClose();
+                                  onUnassignLevel(row.level, row.advisor_name);
+                                }}
+                              >
+                                Unassign
+                              </button>
+                            ) : null}
+                          </div>
                         </td>
                       ) : null}
                     </tr>
@@ -316,7 +334,7 @@ export function AssignmentCoverageModal({
                   <th>Assigned Levels</th>
                   <th className="num-col">Students</th>
                   <th>Status</th>
-                  {onAssignLecturer ? <th>Action</th> : null}
+                  {onAssignLecturer || onUnassignLevel ? <th>Action</th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -349,20 +367,38 @@ export function AssignmentCoverageModal({
                         {lec.is_assigned ? 'Assigned' : 'Unassigned'}
                       </span>
                     </td>
-                    {onAssignLecturer ? (
+                    {onAssignLecturer || onUnassignLevel ? (
                       <td>
-                        {lec.staff_id ? (
-                          <button
-                            type="button"
-                            className="secondary-button"
-                            onClick={() => {
-                              onAssignLecturer(lec.staff_id as string);
-                              onClose();
-                            }}
-                          >
-                            Assign cohort
-                          </button>
-                        ) : null}
+                        <div className="table-inline-actions">
+                          {!lec.is_assigned && lec.staff_id && onAssignLecturer ? (
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              onClick={() => {
+                                onAssignLecturer(lec.staff_id as string);
+                                onClose();
+                              }}
+                            >
+                              Assign cohort
+                            </button>
+                          ) : null}
+                          {lec.is_assigned &&
+                          lec.assigned_levels[0] !== undefined &&
+                          onUnassignLevel ? (
+                            <button
+                              type="button"
+                              className="ghost-button"
+                              onClick={() => {
+                                onClose();
+                                onUnassignLevel(lec.assigned_levels[0], lec.full_name);
+                              }}
+                            >
+                              Unassign {lec.assigned_levels[0]}L
+                            </button>
+                          ) : !onAssignLecturer ? (
+                            <span style={{ color: 'var(--muted)', fontSize: 12 }}>—</span>
+                          ) : null}
+                        </div>
                       </td>
                     ) : null}
                   </tr>

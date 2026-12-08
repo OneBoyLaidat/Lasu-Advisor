@@ -3,7 +3,13 @@ import {
   ensureAuthorizedDirectChat,
   getAuthenticatedPortalContext,
   getMessagesThreads,
+  tryReloadChatsSchema,
 } from '@/lib/portal/server';
+import {
+  isSchemaCacheMissingTableError,
+  makeDirectChatId,
+  parseDirectChatPartnerId,
+} from '@/lib/scope';
 
 export const dynamic = 'force-dynamic';
 
@@ -77,13 +83,155 @@ export async function POST(request: Request) {
   }
 
   const writer = ctx.service ?? ctx.supabase;
-  const { data: chat, error: chatErr } = await writer
+  let directPartnerId = parseDirectChatPartnerId(chatId);
+
+  if (directPartnerId) {
+    const ensured = await ensureAuthorizedDirectChat(ctx, directPartnerId);
+    if (!ensured.ok) {
+      return NextResponse.json({ error: ensured.error }, { status: ensured.status });
+    }
+    chatId = ensured.chatId;
+    directPartnerId = parseDirectChatPartnerId(chatId);
+  }
+
+  if (directPartnerId) {
+    const dedupCutoff = new Date(Date.now() - 10 * 1000).toISOString();
+    const { data: recentDuplicate } = await writer
+      .from('messages')
+      .select('id, body, created_at, read_at')
+      .eq('sender_id', ctx.userId)
+      .eq('recipient_id', directPartnerId)
+      .eq('body', body)
+      .gte('created_at', dedupCutoff)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (recentDuplicate) {
+      return NextResponse.json(
+        {
+          idempotent: true,
+          message: {
+            id: recentDuplicate.id,
+            chat_id: chatId,
+            body: recentDuplicate.body,
+            created_at: recentDuplicate.created_at,
+            read_at: recentDuplicate.read_at,
+            is_mine: true,
+            sender_name: ctx.profile.full_name,
+          },
+        },
+        { status: 200 }
+      );
+    }
+
+    const { data: inserted, error: insertErr } = await writer
+      .from('messages')
+      .insert({
+        sender_id: ctx.userId,
+        recipient_id: directPartnerId,
+        body,
+      })
+      .select('id, body, created_at, read_at')
+      .single();
+
+    if (insertErr || !inserted) {
+      return NextResponse.json(
+        { error: insertErr?.message || 'Unable to send message.' },
+        { status: 500 }
+      );
+    }
+
+    await writer.from('notifications').insert({
+      user_id: directPartnerId,
+      kind: 'message',
+      title: `Message from ${ctx.profile.full_name}`,
+      body: body.slice(0, 140),
+      href: `/dashboard/messages?chatWith=${encodeURIComponent(ctx.userId)}`,
+      metadata: { sender_id: ctx.userId },
+    });
+
+    return NextResponse.json(
+      {
+        message: {
+          id: inserted.id,
+          chat_id: chatId,
+          body: inserted.body,
+          created_at: inserted.created_at,
+          read_at: inserted.read_at,
+          is_mine: true,
+          sender_name: ctx.profile.full_name,
+        },
+      },
+      { status: 201 }
+    );
+  }
+
+  let chatRes = await writer
     .from('chats')
     .select('id, student_id, advisor_id, status')
     .eq('id', chatId)
     .maybeSingle();
 
-  if (chatErr || !chat) {
+  if (chatRes.error && isSchemaCacheMissingTableError(chatRes.error, 'chats')) {
+    await tryReloadChatsSchema(ctx);
+    chatRes = await writer
+      .from('chats')
+      .select('id, student_id, advisor_id, status')
+      .eq('id', chatId)
+      .maybeSingle();
+
+    if (chatRes.error && isSchemaCacheMissingTableError(chatRes.error, 'chats') && targetRecipientId) {
+      const ensured = await ensureAuthorizedDirectChat(ctx, targetRecipientId);
+      if (!ensured.ok) {
+        return NextResponse.json({ error: ensured.error }, { status: ensured.status });
+      }
+      const fallbackChatId = makeDirectChatId(ensured.partnerId);
+      const { data: inserted, error: insertErr } = await writer
+        .from('messages')
+        .insert({
+          sender_id: ctx.userId,
+          recipient_id: ensured.partnerId,
+          body,
+        })
+        .select('id, body, created_at, read_at')
+        .single();
+
+      if (insertErr || !inserted) {
+        return NextResponse.json(
+          { error: insertErr?.message || 'Unable to send message.' },
+          { status: 500 }
+        );
+      }
+
+      await writer.from('notifications').insert({
+        user_id: ensured.partnerId,
+        kind: 'message',
+        title: `Message from ${ctx.profile.full_name}`,
+        body: body.slice(0, 140),
+        href: `/dashboard/messages?chatWith=${encodeURIComponent(ctx.userId)}`,
+        metadata: { sender_id: ctx.userId },
+      });
+
+      return NextResponse.json(
+        {
+          message: {
+            id: inserted.id,
+            chat_id: fallbackChatId,
+            body: inserted.body,
+            created_at: inserted.created_at,
+            read_at: inserted.read_at,
+            is_mine: true,
+            sender_name: ctx.profile.full_name,
+          },
+        },
+        { status: 201 }
+      );
+    }
+  }
+
+  const chat = chatRes.data;
+  if (chatRes.error || !chat) {
     return NextResponse.json({ error: 'Conversation not found.' }, { status: 404 });
   }
 
@@ -209,17 +357,40 @@ export async function PATCH(request: Request) {
   }
 
   const writer = ctx.service ?? ctx.supabase;
-  const { data: chat } = await writer
+  const now = new Date().toISOString();
+  const directPartnerId = parseDirectChatPartnerId(chatId);
+
+  if (directPartnerId) {
+    await writer
+      .from('messages')
+      .update({ read_at: now })
+      .eq('sender_id', directPartnerId)
+      .eq('recipient_id', ctx.userId)
+      .is('read_at', null);
+
+    return NextResponse.json({ ok: true, read_at: now });
+  }
+
+  let chatRes = await writer
     .from('chats')
     .select('id, student_id, advisor_id')
     .eq('id', chatId)
     .maybeSingle();
 
+  if (chatRes.error && isSchemaCacheMissingTableError(chatRes.error, 'chats')) {
+    await tryReloadChatsSchema(ctx);
+    chatRes = await writer
+      .from('chats')
+      .select('id, student_id, advisor_id')
+      .eq('id', chatId)
+      .maybeSingle();
+  }
+
+  const chat = chatRes.data;
   if (!chat || (chat.student_id !== ctx.userId && chat.advisor_id !== ctx.userId)) {
     return NextResponse.json({ error: 'Conversation not found.' }, { status: 404 });
   }
 
-  const now = new Date().toISOString();
   await writer
     .from('messages')
     .update({ read_at: now })

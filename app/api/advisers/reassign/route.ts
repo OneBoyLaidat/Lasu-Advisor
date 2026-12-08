@@ -56,12 +56,19 @@ async function performUnassign(
       ok: true,
       alreadyUnassigned: true,
       level: levelNum,
+      previousAdvisorName: null,
       unassignedCount: 0,
       ...cohortData,
     });
   }
 
   const prevAdvisorIds = Array.from(new Set(activeAssignments.map((a) => a.lecturer_id)));
+  const { data: prevAdvisorProfiles } = await writer
+    .from('profiles')
+    .select('id, full_name')
+    .in('id', prevAdvisorIds);
+  const previousAdvisorName =
+    prevAdvisorProfiles?.map((p) => p.full_name).filter(Boolean).join(', ') || null;
 
   await writer
     .from('adviser_assignments')
@@ -104,7 +111,8 @@ async function performUnassign(
       })
       .in('student_id', cohortStudentIds)
       .eq('chat_kind', 'student_advisor')
-      .eq('status', 'active');
+      .eq('status', 'active')
+      .then((res) => res);
 
     await writer
       .from('profiles')
@@ -124,6 +132,7 @@ async function performUnassign(
     entity_id: String(levelNum),
     metadata: {
       previous_advisor_ids: prevAdvisorIds,
+      previous_advisor_name: previousAdvisorName,
       department_id: ctx.departmentId,
       level: levelNum,
       unassigned_count: cohortStudentIds.length,
@@ -135,6 +144,7 @@ async function performUnassign(
   return NextResponse.json({
     ok: true,
     level: levelNum,
+    previousAdvisorName,
     unassignedCount: cohortStudentIds.length,
     ...cohortData,
   });
@@ -165,6 +175,7 @@ export async function POST(request: Request) {
     action?: 'assign' | 'unassign';
     level?: number | string;
     newAdvisorStaffId?: string;
+    lecturerId?: string;
     reason?: string;
   };
   try {
@@ -173,7 +184,23 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid request payload.' }, { status: 400 });
   }
 
-  const levelNum = Number.parseInt(String(body.level ?? '').replace(/\D+/g, ''), 10);
+  const writer = ctx.service ?? ctx.supabase;
+  let levelNum = Number.parseInt(String(body.level ?? '').replace(/\D+/g, ''), 10);
+
+  if (body.action === 'unassign' && !VALID_LEVELS.has(levelNum) && body.lecturerId) {
+    const { data: activeLecAssign } = await writer
+      .from('adviser_assignments')
+      .select('level')
+      .eq('department_id', ctx.departmentId)
+      .eq('lecturer_id', body.lecturerId.trim())
+      .is('ends_at', null)
+      .limit(1)
+      .maybeSingle();
+    if (activeLecAssign?.level) {
+      levelNum = activeLecAssign.level;
+    }
+  }
+
   if (!VALID_LEVELS.has(levelNum)) {
     return NextResponse.json(
       { error: 'Select a valid cohort level (100 – 400 Level).' },
@@ -199,23 +226,21 @@ export async function POST(request: Request) {
     );
   }
 
-  const writer = ctx.service ?? ctx.supabase;
-
   const { data: newAdvisor } = await writer
     .from('profiles')
     .select('id, full_name, staff_id, department_id, role')
     .eq('staff_id', newAdvisorStaffId)
-    .in('role', ['lecturer', 'hod'])
+    .eq('role', 'lecturer')
     .maybeSingle();
 
   if (!newAdvisor) {
     return NextResponse.json(
-      { error: 'The selected departmental advisor was not found.' },
+      { error: 'The selected departmental lecturer was not found.' },
       { status: 404 }
     );
   }
 
-  // Enforce 1-level-per-lecturer & strict same-department rules via shared guard
+  // Enforce 1-level-per-lecturer, lecturer-only, and strict same-department rules via shared guard
   const { data: existingAdvisorAssignments } = await writer
     .from('adviser_assignments')
     .select('id, department_id, level')
@@ -315,41 +340,47 @@ export async function POST(request: Request) {
 
   // 3. Bulk-assign every student in the level cohort, archive old active chats, open new active chats
   if (cohortStudentIds.length > 0) {
-    await writer
-      .from('chats')
-      .update({
-        status: 'archived',
-        archived_at: now,
-        archived_reason: reason,
-        updated_at: now,
-      })
-      .in('student_id', cohortStudentIds)
-      .eq('chat_kind', 'student_advisor')
-      .eq('status', 'active')
-      .neq('advisor_id', newAdvisor.id);
+    try {
+      const archiveRes = await writer
+        .from('chats')
+        .update({
+          status: 'archived',
+          archived_at: now,
+          archived_reason: reason,
+          updated_at: now,
+        })
+        .in('student_id', cohortStudentIds)
+        .eq('chat_kind', 'student_advisor')
+        .eq('status', 'active')
+        .neq('advisor_id', newAdvisor.id);
 
-    const { data: existingActiveChats } = await writer
-      .from('chats')
-      .select('student_id')
-      .in('student_id', cohortStudentIds)
-      .eq('advisor_id', newAdvisor.id)
-      .eq('chat_kind', 'student_advisor')
-      .eq('status', 'active');
+      if (!archiveRes.error) {
+        const { data: existingActiveChats } = await writer
+          .from('chats')
+          .select('student_id')
+          .in('student_id', cohortStudentIds)
+          .eq('advisor_id', newAdvisor.id)
+          .eq('chat_kind', 'student_advisor')
+          .eq('status', 'active');
 
-    const alreadyHasChat = new Set(
-      (existingActiveChats ?? []).map((c) => c.student_id)
-    );
-    const missingChatRows = cohortStudentIds
-      .filter((sid) => !alreadyHasChat.has(sid))
-      .map((sid) => ({
-        student_id: sid,
-        advisor_id: newAdvisor.id,
-        chat_kind: 'student_advisor' as const,
-        status: 'active' as const,
-      }));
+        const alreadyHasChat = new Set(
+          (existingActiveChats ?? []).map((c) => c.student_id)
+        );
+        const missingChatRows = cohortStudentIds
+          .filter((sid) => !alreadyHasChat.has(sid))
+          .map((sid) => ({
+            student_id: sid,
+            advisor_id: newAdvisor.id,
+            chat_kind: 'student_advisor' as const,
+            status: 'active' as const,
+          }));
 
-    if (missingChatRows.length > 0) {
-      await writer.from('chats').insert(missingChatRows);
+        if (missingChatRows.length > 0) {
+          await writer.from('chats').insert(missingChatRows);
+        }
+      }
+    } catch {
+      // Do not fail cohort advisor assignment if chats schema cache is temporarily reloading
     }
 
     await writer

@@ -55,11 +55,11 @@ export function validateCohortAssignment(params: {
     };
   }
 
-  if (params.lecturerRole !== 'lecturer' && params.lecturerRole !== 'hod') {
+  if (params.lecturerRole !== 'lecturer') {
     return {
       ok: false,
       status: 400,
-      error: 'Selected staff member must hold a Lecturer or HOD role.',
+      error: 'Only departmental lecturers may be assigned as cohort level advisors.',
     };
   }
 
@@ -129,7 +129,7 @@ export function resolveDirectChatPermission(
       Boolean(options?.actorResolvedAdvisorId) &&
       options?.actorResolvedAdvisorId === target.userId;
     if (
-      (target.role === 'lecturer' || target.role === 'hod') &&
+      target.role === 'lecturer' &&
       sameDepartment &&
       isResolvedAdvisor
     ) {
@@ -237,4 +237,44 @@ export function resolveDirectChatPermission(
   }
 
   return { allowed: false, reason: 'Unauthorized role.' };
+}
+
+export const DIRECT_CHAT_PREFIX = 'direct:';
+
+export function makeDirectChatId(partnerUserId: string): string {
+  return `${DIRECT_CHAT_PREFIX}${partnerUserId}`;
+}
+
+export function parseDirectChatPartnerId(chatId: string): string | null {
+  const trimmed = chatId.trim();
+  if (!trimmed.startsWith(DIRECT_CHAT_PREFIX)) return null;
+  const partnerId = trimmed.slice(DIRECT_CHAT_PREFIX.length).trim();
+  return partnerId.length > 0 ? partnerId : null;
+}
+
+export function isSchemaCacheMissingTableError(
+  error:
+    | {
+        code?: string | null;
+        message?: string | null;
+        details?: string | null;
+        hint?: string | null;
+      }
+    | null
+    | undefined,
+  tableName = 'chats'
+): boolean {
+  if (!error) return false;
+  if (error.code === 'PGRST205' || error.code === '42P01') return true;
+  const combined = [error.message, error.details, error.hint]
+    .filter(Boolean)
+    .join(' ');
+  if (!combined) return false;
+  if (/schema cache/i.test(combined) || /could not find the table/i.test(combined)) {
+    return true;
+  }
+  const escaped = tableName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`relation\\s+["']?(?:public\\.)?${escaped}["']?\\s+does not exist`, 'i').test(
+    combined
+  );
 }

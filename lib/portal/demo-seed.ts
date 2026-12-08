@@ -543,8 +543,28 @@ export function getDemoAuthCredentials(roleKey: DemoProfileKey): {
   }
 }
 
-export async function seedDemoDataset(service: SupabaseClient<Database>) {
+export const DEMO_SEED_MARKER_ACTION = 'demo_dataset_initialized';
+export const DEMO_SEED_MARKER_VERSION = 'v5_five_depts';
+
+export function shouldSeedMissingRecord(existingIds: ReadonlySet<string>, id: string): boolean {
+  return !existingIds.has(id);
+}
+
+export async function seedDemoDataset(
+  service: SupabaseClient<Database>,
+  options?: { syncAuthEmail?: string }
+) {
   const password = process.env.DEMO_SEED_PASSWORD || 'LasuTest!2026';
+
+  const { data: seedMarker } = await service
+    .from('audit_events')
+    .select('id')
+    .eq('action', DEMO_SEED_MARKER_ACTION)
+    .eq('entity_id', DEMO_SEED_MARKER_VERSION)
+    .limit(1)
+    .maybeSingle();
+
+  const alreadyInitialized = Boolean(seedMarker?.id);
 
   // 1. Ensure primary faculty and all 5 departments (CSC, SWE, CYB, DAS, ICT) + 100L-400L classes
   let { data: cscDept } = await service
@@ -587,16 +607,10 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
       .maybeSingle();
 
     if (existingDept) {
-      if (existingDept.faculty_id !== primaryFacultyId || existingDept.name !== spec.name) {
-        await service
-          .from('departments')
-          .update({ faculty_id: primaryFacultyId, name: spec.name })
-          .eq('id', existingDept.id);
-      }
       deptMap.set(spec.code, {
         id: existingDept.id,
-        faculty_id: primaryFacultyId,
-        name: spec.name,
+        faculty_id: existingDept.faculty_id ?? primaryFacultyId,
+        name: existingDept.name ?? spec.name,
       });
     } else {
       const { data: insertedDept, error: deptInsErr } = await service
@@ -619,7 +633,7 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
     ? { ...deptMap.get('CSC')!, code: 'CSC' }
     : cscDept;
 
-  // Ensure 100L-400L classes exist for all 5 departments
+  // Insert any missing 100L-400L classes without overwriting existing class flags
   for (const dept of deptMap.values()) {
     await service.from('department_classes').upsert(
       COHORT_LEVELS.map((level) => ({
@@ -627,11 +641,11 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
         level,
         is_active: true,
       })),
-      { onConflict: 'department_id,level' }
+      { onConflict: 'department_id,level', ignoreDuplicates: true }
     );
   }
 
-  // 2. List auth users once for fast idempotent lookup
+  // 2. List auth users once for fast non-destructive lookup
   const users = new Map<string, string>();
   let page = 1;
   while (true) {
@@ -644,16 +658,20 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
     page += 1;
   }
 
+  const syncEmailTarget = options?.syncAuthEmail?.trim().toLowerCase() || null;
+
   async function ensureUser(email: string, metadata: Record<string, string>) {
     const key = email.toLowerCase();
     const existing = users.get(key);
     if (existing) {
-      const { error: updateErr } = await service.auth.admin.updateUserById(existing, {
-        password,
-        email_confirm: true,
-        user_metadata: metadata,
-      });
-      if (updateErr) throw new Error(updateErr.message);
+      // Never mutate existing accounts unless this specific demo account failed sign-in
+      if (syncEmailTarget === key) {
+        const { error: updateErr } = await service.auth.admin.updateUserById(existing, {
+          password,
+          email_confirm: true,
+        });
+        if (updateErr) throw new Error(updateErr.message);
+      }
       return existing;
     }
 
@@ -670,29 +688,37 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
     return data.user.id;
   }
 
-  // 3. Seed staff across all 5 departments + Dean + Admin
+  // 3. Seed missing staff accounts across all 5 departments + Dean + Admin (never overwrite edits)
   const staffIds: Record<string, string> = {};
   for (const member of DEMO_STAFF) {
     const id = await ensureUser(member.email, { account_type: 'staff' });
     staffIds[member.key] = id;
+  }
+
+  const { data: existingStaffProfiles } = await service
+    .from('profiles')
+    .select('id')
+    .in('id', Object.values(staffIds));
+  const existingStaffProfileIds = new Set((existingStaffProfiles ?? []).map((p) => p.id));
+
+  for (const member of DEMO_STAFF) {
+    const id = staffIds[member.key];
+    if (!id || !shouldSeedMissingRecord(existingStaffProfileIds, id)) continue;
     const dept = member.deptCode ? deptMap.get(member.deptCode) ?? null : null;
-    const { error } = await service.from('profiles').upsert(
-      {
-        id,
-        full_name: member.fullName,
-        email: member.email,
-        staff_id: member.staffId,
-        role: member.role,
-        department_id:
-          member.role === 'admin' || member.role === 'dean' ? null : dept?.id ?? null,
-        faculty_id: member.role === 'admin' ? null : primaryFacultyId,
-      },
-      { onConflict: 'id' }
-    );
+    const { error } = await service.from('profiles').insert({
+      id,
+      full_name: member.fullName,
+      email: member.email,
+      staff_id: member.staffId,
+      role: member.role,
+      department_id:
+        member.role === 'admin' || member.role === 'dean' ? null : dept?.id ?? null,
+      faculty_id: member.role === 'admin' ? null : primaryFacultyId,
+    });
     if (error) throw new Error(error.message);
   }
 
-  // 4. Seed same-department cohort assignments (1 active level per lecturer)
+  // 4. Seed initial same-department cohort assignments ONLY if no seed marker & no history for that level/lecturer
   const cohortPlan: ReadonlyArray<{
     deptCode: DeptCode;
     level: number;
@@ -707,40 +733,42 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
     { deptCode: 'ICT', level: 100, admissionSession: '2026/2027', lecturerKey: 'lecturer_ict' },
   ];
 
-  for (const cp of cohortPlan) {
-    const dept = deptMap.get(cp.deptCode);
-    const lecturerId = staffIds[cp.lecturerKey];
-    if (!dept || !lecturerId) continue;
+  if (!alreadyInitialized) {
+    for (const cp of cohortPlan) {
+      const dept = deptMap.get(cp.deptCode);
+      const lecturerId = staffIds[cp.lecturerKey];
+      if (!dept || !lecturerId) continue;
 
-    const [{ data: existingForLevel }, { data: existingForLecturer }] = await Promise.all([
-      service
-        .from('adviser_assignments')
-        .select('id')
-        .eq('department_id', dept.id)
-        .eq('level', cp.level)
-        .is('ends_at', null)
-        .maybeSingle(),
-      service
-        .from('adviser_assignments')
-        .select('id')
-        .eq('lecturer_id', lecturerId)
-        .is('ends_at', null)
-        .maybeSingle(),
-    ]);
+      const [{ data: anyLevelHistory }, { data: anyLecturerHistory }] = await Promise.all([
+        service
+          .from('adviser_assignments')
+          .select('id')
+          .eq('department_id', dept.id)
+          .eq('level', cp.level)
+          .limit(1)
+          .maybeSingle(),
+        service
+          .from('adviser_assignments')
+          .select('id')
+          .eq('lecturer_id', lecturerId)
+          .limit(1)
+          .maybeSingle(),
+      ]);
 
-    if (!existingForLevel && !existingForLecturer) {
-      const { error } = await service.from('adviser_assignments').insert({
-        lecturer_id: lecturerId,
-        department_id: dept.id,
-        programme: dept.name,
-        admission_session: cp.admissionSession,
-        level: cp.level,
-      });
-      if (error) throw new Error(error.message);
+      if (!anyLevelHistory && !anyLecturerHistory) {
+        const { error } = await service.from('adviser_assignments').insert({
+          lecturer_id: lecturerId,
+          department_id: dept.id,
+          programme: dept.name,
+          admission_session: cp.admissionSession,
+          level: cp.level,
+        });
+        if (error) throw new Error(error.message);
+      }
     }
   }
 
-  // 5. Seed realistic students across all 5 departments + graded courses
+  // 5. Seed missing realistic students across all 5 departments + graded courses (never overwrite existing student profiles!)
   const studentIds: Record<string, string> = {};
   for (const st of DEMO_STUDENTS) {
     const dept = deptMap.get(st.deptCode);
@@ -758,9 +786,31 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
     };
     const sid = await ensureUser(studentAuthEmail(st.matricNo), studentMeta);
     studentIds[st.key] = sid;
+  }
 
-    const { error: studentProfileErr } = await service.from('profiles').upsert(
-      {
+  const allStudentIds = Object.values(studentIds);
+  const [{ data: existingStudentBaseProfiles }, { data: existingStudentAcademic }] =
+    allStudentIds.length > 0
+      ? await Promise.all([
+          service.from('profiles').select('id').in('id', allStudentIds),
+          service.from('student_profiles').select('user_id').in('user_id', allStudentIds),
+        ])
+      : [{ data: [] }, { data: [] }];
+
+  const existingStudentBaseSet = new Set(
+    (existingStudentBaseProfiles ?? []).map((p) => p.id)
+  );
+  const existingStudentAcademicSet = new Set(
+    (existingStudentAcademic ?? []).map((p) => p.user_id)
+  );
+
+  for (const st of DEMO_STUDENTS) {
+    const dept = deptMap.get(st.deptCode);
+    const sid = studentIds[st.key];
+    if (!dept || !sid) continue;
+
+    if (shouldSeedMissingRecord(existingStudentBaseSet, sid)) {
+      const { error: studentProfileErr } = await service.from('profiles').insert({
         id: sid,
         full_name: st.fullName,
         email: null,
@@ -768,15 +818,13 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
         role: 'student',
         department_id: dept.id,
         faculty_id: primaryFacultyId,
-      },
-      { onConflict: 'id' }
-    );
-    if (studentProfileErr) throw new Error(studentProfileErr.message);
+      });
+      if (studentProfileErr) throw new Error(studentProfileErr.message);
+    }
 
-    const assignedAdvisorId = st.advisorKey ? staffIds[st.advisorKey] ?? null : null;
-
-    await service.from('student_profiles').upsert(
-      {
+    if (shouldSeedMissingRecord(existingStudentAcademicSet, sid)) {
+      const assignedAdvisorId = st.advisorKey ? staffIds[st.advisorKey] ?? null : null;
+      await service.from('student_profiles').insert({
         user_id: sid,
         matric_no: st.matricNo,
         programme: dept.name,
@@ -784,205 +832,239 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
         admission_session: st.admissionSession,
         entry_mode: st.entryMode,
         assigned_advisor_id: assignedAdvisorId,
-      },
-      { onConflict: 'user_id' }
-    );
+      });
+    }
 
-    for (const sem of st.semesters) {
-      let termId: string | null = null;
-      const { data: existingTerm } = await service
-        .from('academic_terms')
-        .select('id')
-        .eq('session', sem.session)
-        .eq('semester', sem.semester)
-        .maybeSingle();
-      if (existingTerm?.id) {
-        termId = existingTerm.id;
-      } else {
-        const { data: createdTerm } = await service
+    if (!alreadyInitialized || shouldSeedMissingRecord(existingStudentAcademicSet, sid)) {
+      for (const sem of st.semesters) {
+        let termId: string | null = null;
+        const { data: existingTerm } = await service
           .from('academic_terms')
-          .insert({ session: sem.session, semester: sem.semester, is_active: false })
           .select('id')
+          .eq('session', sem.session)
+          .eq('semester', sem.semester)
           .maybeSingle();
-        termId = createdTerm?.id ?? null;
-      }
+        if (existingTerm?.id) {
+          termId = existingTerm.id;
+        } else {
+          const { data: createdTerm } = await service
+            .from('academic_terms')
+            .insert({ session: sem.session, semester: sem.semester, is_active: false })
+            .select('id')
+            .maybeSingle();
+          termId = createdTerm?.id ?? null;
+        }
 
-      const { data: existingSub } = await service
-        .from('result_submissions')
-        .select('id')
-        .eq('student_id', sid)
-        .eq('session', sem.session)
-        .eq('semester', sem.semester)
-        .maybeSingle();
-
-      if (!existingSub) {
-        const { data: insertedSub } = await service
+        const { data: existingSub } = await service
           .from('result_submissions')
-          .insert({
-            student_id: sid,
-            term_id: termId,
-            document_name: `${st.matricNo.replace(/\//g, '-')}-${sem.session.replace('/', '-')}-S${sem.semester}.pdf`,
-            ocr_matric_no: st.matricNo,
-            ocr_text: `LAGOS STATE UNIVERSITY\nMATRICULATION NUMBER: ${st.matricNo}\n${sem.session} - ${sem.semester === 1 ? 'FIRST' : 'SECOND'} SEMESTER`,
-            status: 'verified',
-            session: sem.session,
-            semester: sem.semester,
-            level: st.level,
-          })
           .select('id')
-          .single();
+          .eq('student_id', sid)
+          .eq('session', sem.session)
+          .eq('semester', sem.semester)
+          .maybeSingle();
 
-        if (insertedSub?.id) {
-          await service.from('result_courses').insert(
-            sem.courses.map((c) => {
-              const graded = calculateGradeFromScore(c.score);
-              return {
-                submission_id: insertedSub.id,
-                course_code: c.code,
-                course_title: c.title,
-                units: c.units,
-                score: c.score,
-                grade: graded.grade,
-                grade_point: graded.gradePoint,
-              };
+        if (!existingSub) {
+          const { data: insertedSub } = await service
+            .from('result_submissions')
+            .insert({
+              student_id: sid,
+              term_id: termId,
+              document_name: `${st.matricNo.replace(/\//g, '-')}-${sem.session.replace('/', '-')}-S${sem.semester}.pdf`,
+              ocr_matric_no: st.matricNo,
+              ocr_text: `LAGOS STATE UNIVERSITY\nMATRICULATION NUMBER: ${st.matricNo}\n${sem.session} - ${sem.semester === 1 ? 'FIRST' : 'SECOND'} SEMESTER`,
+              status: 'verified',
+              session: sem.session,
+              semester: sem.semester,
+              level: st.level,
             })
-          );
+            .select('id')
+            .single();
+
+          if (insertedSub?.id) {
+            await service.from('result_courses').insert(
+              sem.courses.map((c) => {
+                const graded = calculateGradeFromScore(c.score);
+                return {
+                  submission_id: insertedSub.id,
+                  course_code: c.code,
+                  course_title: c.title,
+                  units: c.units,
+                  score: c.score,
+                  grade: graded.grade,
+                  grade_point: graded.gradePoint,
+                };
+              })
+            );
+          }
         }
       }
     }
   }
 
-  // 6. Seed starter active chat messages across Dean, HODs, lecturers, and students
-  const starterPairs = [
-    {
-      a: staffIds.dean,
-      b: staffIds.hod,
-      kind: 'staff' as const,
-      sender: staffIds.dean,
-      recipient: staffIds.hod,
-      body: 'Please verify 200L and 400L advisor allocations in Computer Science before Friday.',
-    },
-    {
-      a: staffIds.dean,
-      b: staffIds.hod_swe,
-      kind: 'staff' as const,
-      sender: staffIds.dean,
-      recipient: staffIds.hod_swe,
-      body: 'Share Software Engineering 200L at-risk advising outcomes ahead of the faculty review.',
-    },
-    {
-      a: staffIds.hod,
-      b: staffIds.lecturer,
-      kind: 'staff' as const,
-      sender: staffIds.hod,
-      recipient: staffIds.lecturer,
-      body: 'Please prioritize advising follow-ups for 300L CSC students showing a GPA drop this term.',
-    },
-    {
-      a: staffIds.hod,
-      b: staffIds.lecturer3,
-      kind: 'staff' as const,
-      sender: staffIds.hod,
-      recipient: staffIds.lecturer3,
-      body: 'You are available for upcoming 200L or 400L cohort coverage review in Computer Science.',
-    },
-    {
-      a: studentIds.student,
-      b: staffIds.lecturer,
-      kind: 'student_advisor' as const,
-      sender: staffIds.lecturer,
-      recipient: studentIds.student,
-      body: 'Good improvement in 2024/2025 Second Semester. Keep up your course registration pace.',
-    },
-    {
-      a: studentIds.student2,
-      b: staffIds.lecturer,
-      kind: 'student_advisor' as const,
-      sender: staffIds.lecturer,
-      recipient: studentIds.student2,
-      body: 'Let us review your CSC 202 carryover retake plan before registration closes.',
-    },
-    {
-      a: studentIds.student_swe1,
-      b: staffIds.lecturer_swe,
-      kind: 'student_advisor' as const,
-      sender: staffIds.lecturer_swe,
-      recipient: studentIds.student_swe1,
-      body: 'Welcome to 200L Software Engineering advising. Reach out here whenever you need course guidance.',
-    },
-    {
-      a: studentIds.student_das2,
-      b: staffIds.lecturer_das,
-      kind: 'student_advisor' as const,
-      sender: staffIds.lecturer_das,
-      recipient: studentIds.student_das2,
-      body: 'Let us schedule a 200L Data Science advising check-in for DAS 201 recovery.',
-    },
-  ];
+  // 6. Seed starter active chat messages & meeting ONLY on first initialization
+  if (!alreadyInitialized) {
+    const starterPairs = [
+      {
+        a: staffIds.dean,
+        b: staffIds.hod,
+        kind: 'staff' as const,
+        sender: staffIds.dean,
+        recipient: staffIds.hod,
+        body: 'Please verify 200L and 400L advisor allocations in Computer Science before Friday.',
+      },
+      {
+        a: staffIds.dean,
+        b: staffIds.hod_swe,
+        kind: 'staff' as const,
+        sender: staffIds.dean,
+        recipient: staffIds.hod_swe,
+        body: 'Share Software Engineering 200L at-risk advising outcomes ahead of the faculty review.',
+      },
+      {
+        a: staffIds.hod,
+        b: staffIds.lecturer,
+        kind: 'staff' as const,
+        sender: staffIds.hod,
+        recipient: staffIds.lecturer,
+        body: 'Please prioritize advising follow-ups for 300L CSC students showing a GPA drop this term.',
+      },
+      {
+        a: staffIds.hod,
+        b: staffIds.lecturer3,
+        kind: 'staff' as const,
+        sender: staffIds.hod,
+        recipient: staffIds.lecturer3,
+        body: 'You are available for upcoming 200L or 400L cohort coverage review in Computer Science.',
+      },
+      {
+        a: studentIds.student,
+        b: staffIds.lecturer,
+        kind: 'student_advisor' as const,
+        sender: staffIds.lecturer,
+        recipient: studentIds.student,
+        body: 'Good improvement in 2024/2025 Second Semester. Keep up your course registration pace.',
+      },
+      {
+        a: studentIds.student2,
+        b: staffIds.lecturer,
+        kind: 'student_advisor' as const,
+        sender: staffIds.lecturer,
+        recipient: studentIds.student2,
+        body: 'Let us review your CSC 202 carryover retake plan before registration closes.',
+      },
+      {
+        a: studentIds.student_swe1,
+        b: staffIds.lecturer_swe,
+        kind: 'student_advisor' as const,
+        sender: staffIds.lecturer_swe,
+        recipient: studentIds.student_swe1,
+        body: 'Welcome to 200L Software Engineering advising. Reach out here whenever you need course guidance.',
+      },
+      {
+        a: studentIds.student_das2,
+        b: staffIds.lecturer_das,
+        kind: 'student_advisor' as const,
+        sender: staffIds.lecturer_das,
+        recipient: studentIds.student_das2,
+        body: 'Let us schedule a 200L Data Science advising check-in for DAS 201 recovery.',
+      },
+    ];
 
-  for (const pair of starterPairs) {
-    if (!pair.a || !pair.b) continue;
-    const { data: existingChat } = await service
-      .from('chats')
-      .select('id')
-      .or(
-        `and(student_id.eq.${pair.a},advisor_id.eq.${pair.b}),and(student_id.eq.${pair.b},advisor_id.eq.${pair.a})`
-      )
-      .eq('status', 'active')
-      .maybeSingle();
+    for (const pair of starterPairs) {
+      if (!pair.a || !pair.b) continue;
+      try {
+        const { data: existingChat, error: chatCheckErr } = await service
+          .from('chats')
+          .select('id')
+          .or(
+            `and(student_id.eq.${pair.a},advisor_id.eq.${pair.b}),and(student_id.eq.${pair.b},advisor_id.eq.${pair.a})`
+          )
+          .eq('status', 'active')
+          .maybeSingle();
 
-    let chatId = existingChat?.id;
-    if (!chatId) {
-      const { data: createdChat } = await service
-        .from('chats')
-        .insert({
-          student_id: pair.a,
-          advisor_id: pair.b,
-          chat_kind: pair.kind,
-          status: 'active',
-        })
-        .select('id')
-        .maybeSingle();
-      chatId = createdChat?.id;
+        if (chatCheckErr) {
+          // If chats table is missing from schema cache, store starter messages directly on messages
+          const { count } = await service
+            .from('messages')
+            .select('id', { count: 'exact', head: true })
+            .or(
+              `and(sender_id.eq.${pair.sender},recipient_id.eq.${pair.recipient}),and(sender_id.eq.${pair.recipient},recipient_id.eq.${pair.sender})`
+            );
+          if ((count ?? 0) === 0) {
+            await service.from('messages').insert({
+              sender_id: pair.sender,
+              recipient_id: pair.recipient,
+              body: pair.body,
+            });
+          }
+          continue;
+        }
+
+        let chatId = existingChat?.id;
+        if (!chatId) {
+          const { data: createdChat } = await service
+            .from('chats')
+            .insert({
+              student_id: pair.a,
+              advisor_id: pair.b,
+              chat_kind: pair.kind,
+              status: 'active',
+            })
+            .select('id')
+            .maybeSingle();
+          chatId = createdChat?.id;
+        }
+
+        if (chatId) {
+          const { count } = await service
+            .from('messages')
+            .select('id', { count: 'exact', head: true })
+            .eq('chat_id', chatId);
+          if ((count ?? 0) === 0) {
+            await service.from('messages').insert({
+              chat_id: chatId,
+              sender_id: pair.sender,
+              recipient_id: pair.recipient,
+              body: pair.body,
+            });
+          }
+        }
+      } catch {
+        // Non-fatal during initial seed
+      }
     }
 
-    if (chatId) {
-      const { count } = await service
-        .from('messages')
+    if (studentIds.student2 && staffIds.lecturer) {
+      const { count: meetingCount } = await service
+        .from('advising_meetings')
         .select('id', { count: 'exact', head: true })
-        .eq('chat_id', chatId);
-      if ((count ?? 0) === 0) {
-        await service.from('messages').insert({
-          chat_id: chatId,
-          sender_id: pair.sender,
-          recipient_id: pair.recipient,
-          body: pair.body,
+        .eq('student_id', studentIds.student2);
+      if ((meetingCount ?? 0) === 0) {
+        const tomorrow = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+        await service.from('advising_meetings').insert({
+          student_id: studentIds.student2,
+          advisor_id: staffIds.lecturer,
+          requested_by: staffIds.lecturer,
+          title: 'Academic Recovery & Carryover Review',
+          agenda: 'Review CSC 202 carryover retake strategy and semester GPA recovery plan.',
+          meeting_mode: 'in_person',
+          location_or_link: 'CSC Advising Office · Room 104',
+          scheduled_for: tomorrow,
+          duration_minutes: 30,
+          status: 'confirmed',
         });
       }
     }
-  }
 
-  // 7. Seed starter advising meeting if empty
-  if (studentIds.student2 && staffIds.lecturer) {
-    const { count: meetingCount } = await service
-      .from('advising_meetings')
-      .select('id', { count: 'exact', head: true })
-      .eq('student_id', studentIds.student2);
-    if ((meetingCount ?? 0) === 0) {
-      const tomorrow = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
-      await service.from('advising_meetings').insert({
-        student_id: studentIds.student2,
-        advisor_id: staffIds.lecturer,
-        requested_by: staffIds.lecturer,
-        title: 'Academic Recovery & Carryover Review',
-        agenda: 'Review CSC 202 carryover retake strategy and semester GPA recovery plan.',
-        meeting_mode: 'in_person',
-        location_or_link: 'CSC Advising Office · Room 104',
-        scheduled_for: tomorrow,
-        duration_minutes: 30,
-        status: 'confirmed',
-      });
-    }
+    await service.from('audit_events').insert({
+      action: DEMO_SEED_MARKER_ACTION,
+      entity_type: 'system',
+      entity_id: DEMO_SEED_MARKER_VERSION,
+      metadata: {
+        departments: FACULTY_DEPARTMENTS.map((d) => d.code),
+        initialized_at: new Date().toISOString(),
+      },
+    });
   }
 
   return {

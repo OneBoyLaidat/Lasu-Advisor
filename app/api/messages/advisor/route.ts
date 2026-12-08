@@ -1,10 +1,16 @@
 import { NextResponse } from 'next/server';
 import {
   ensureActiveStudentAdvisorChat,
+  ensureAuthorizedDirectChat,
   getAuthenticatedPortalContext,
   getMessagesThreads,
   resolveAdvisorIdForStudent,
+  tryReloadChatsSchema,
 } from '@/lib/portal/server';
+import {
+  isSchemaCacheMissingTableError,
+  parseDirectChatPartnerId,
+} from '@/lib/scope';
 
 export const dynamic = 'force-dynamic';
 
@@ -79,16 +85,28 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: inserted, error: insertErr } = await writer
-      .from('messages')
-      .insert({
-        chat_id: chatId,
-        sender_id: ctx.userId,
-        recipient_id: advisorId,
-        body,
-      })
-      .select('id, chat_id, body, created_at, read_at')
-      .single();
+    const isDirectFallback = Boolean(parseDirectChatPartnerId(chatId));
+
+    const { data: inserted, error: insertErr } = isDirectFallback
+      ? await writer
+          .from('messages')
+          .insert({
+            sender_id: ctx.userId,
+            recipient_id: advisorId,
+            body,
+          })
+          .select('id, body, created_at, read_at')
+          .single()
+      : await writer
+          .from('messages')
+          .insert({
+            chat_id: chatId,
+            sender_id: ctx.userId,
+            recipient_id: advisorId,
+            body,
+          })
+          .select('id, chat_id, body, created_at, read_at')
+          .single();
 
     if (insertErr || !inserted) {
       return NextResponse.json(
@@ -97,10 +115,12 @@ export async function POST(request: Request) {
       );
     }
 
-    await writer
-      .from('chats')
-      .update({ updated_at: inserted.created_at })
-      .eq('id', chatId);
+    if (!isDirectFallback) {
+      await writer
+        .from('chats')
+        .update({ updated_at: inserted.created_at })
+        .eq('id', chatId);
+    }
 
     await writer.from('notifications').insert({
       user_id: advisorId,
@@ -115,7 +135,8 @@ export async function POST(request: Request) {
       {
         message: {
           id: inserted.id,
-          chat_id: inserted.chat_id ?? chatId,
+          chat_id:
+            'chat_id' in inserted && inserted.chat_id ? inserted.chat_id : chatId,
           body: inserted.body,
           created_at: inserted.created_at,
           read_at: inserted.read_at,
@@ -128,17 +149,80 @@ export async function POST(request: Request) {
   }
 
   // Staff sending via chatId
-  const chatId = (payload.chatId || '').trim();
+  let chatId = (payload.chatId || '').trim();
   if (!chatId) {
     return NextResponse.json({ error: 'Chat ID is required.' }, { status: 400 });
   }
 
-  const { data: chat } = await writer
+  let directPartnerId = parseDirectChatPartnerId(chatId);
+  if (directPartnerId) {
+    const ensured = await ensureAuthorizedDirectChat(ctx, directPartnerId);
+    if (!ensured.ok) {
+      return NextResponse.json({ error: ensured.error }, { status: ensured.status });
+    }
+    chatId = ensured.chatId;
+    directPartnerId = parseDirectChatPartnerId(chatId);
+  }
+
+  if (directPartnerId) {
+    const { data: inserted, error: insertErr } = await writer
+      .from('messages')
+      .insert({
+        sender_id: ctx.userId,
+        recipient_id: directPartnerId,
+        body,
+      })
+      .select('id, body, created_at, read_at')
+      .single();
+
+    if (insertErr || !inserted) {
+      return NextResponse.json(
+        { error: insertErr?.message || 'Unable to send message.' },
+        { status: 500 }
+      );
+    }
+
+    await writer.from('notifications').insert({
+      user_id: directPartnerId,
+      kind: 'message',
+      title: `Message from ${ctx.profile.full_name}`,
+      body: body.slice(0, 140),
+      href: `/dashboard/messages?chatWith=${encodeURIComponent(ctx.userId)}`,
+      metadata: { sender_id: ctx.userId },
+    });
+
+    return NextResponse.json(
+      {
+        message: {
+          id: inserted.id,
+          chat_id: chatId,
+          body: inserted.body,
+          created_at: inserted.created_at,
+          read_at: inserted.read_at,
+          is_mine: true,
+          sender_name: ctx.profile.full_name,
+        },
+      },
+      { status: 201 }
+    );
+  }
+
+  let chatRes = await writer
     .from('chats')
     .select('id, student_id, advisor_id, status')
     .eq('id', chatId)
     .maybeSingle();
 
+  if (chatRes.error && isSchemaCacheMissingTableError(chatRes.error, 'chats')) {
+    await tryReloadChatsSchema(ctx);
+    chatRes = await writer
+      .from('chats')
+      .select('id, student_id, advisor_id, status')
+      .eq('id', chatId)
+      .maybeSingle();
+  }
+
+  const chat = chatRes.data;
   if (!chat || (chat.student_id !== ctx.userId && chat.advisor_id !== ctx.userId)) {
     return NextResponse.json({ error: 'Conversation not found.' }, { status: 404 });
   }
