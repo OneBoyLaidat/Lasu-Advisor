@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { normalizeMatric, studentAuthEmail } from '@/lib/identity';
 import { computeDefaultLevel, type EntryMode } from '@/lib/academic';
+import { getSupabaseConfig } from '@/lib/supabase/config';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,14 +19,15 @@ type RegisterStudentPayload = {
 };
 
 export async function POST(request: Request) {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceKey) {
+  const config = getSupabaseConfig();
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!config.configured || !serviceKey) {
     return NextResponse.json(
-      { error: 'Student registration requires SUPABASE_SERVICE_ROLE_KEY to be configured on the server.' },
+      { error: 'Student registration requires valid Supabase URL and SUPABASE_SERVICE_ROLE_KEY on the server.' },
       { status: 503 }
     );
   }
+  const url = config.url;
 
   let body: RegisterStudentPayload;
   try {

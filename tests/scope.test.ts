@@ -8,6 +8,11 @@ import {
   validateCohortAssignment,
 } from '../lib/scope';
 import { shouldSeedMissingRecord } from '../lib/portal/demo-seed';
+import {
+  getSupabaseConfig,
+  hasSupabaseAuthCookie,
+  withTimeout,
+} from '../lib/supabase/config';
 
 const FAC_1 = 'fac-computing';
 const FAC_2 = 'fac-engineering';
@@ -265,4 +270,48 @@ test('shouldSeedMissingRecord preserves existing test profile data without overw
   assert.equal(shouldSeedMissingRecord(existing, 'profile-1'), false);
   assert.equal(shouldSeedMissingRecord(existing, 'student-1'), false);
   assert.equal(shouldSeedMissingRecord(existing, 'profile-2'), true);
+});
+
+test('getSupabaseConfig rejects placeholder URLs, hasSupabaseAuthCookie detects sb-* cookies, and withTimeout resolves safely', async () => {
+  const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+
+  try {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://YOUR_PROJECT.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = 'anon-key';
+    assert.deepEqual(getSupabaseConfig(), { configured: false });
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'not-a-valid-url';
+    assert.deepEqual(getSupabaseConfig(), { configured: false });
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example123.supabase.co';
+    assert.deepEqual(getSupabaseConfig(), {
+      configured: true,
+      url: 'https://example123.supabase.co',
+      publishableKey: 'anon-key',
+    });
+  } finally {
+    if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    else process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = prevKey;
+  }
+
+  assert.equal(hasSupabaseAuthCookie([]), false);
+  assert.equal(hasSupabaseAuthCookie([{ name: 'lasu-theme' }]), false);
+  assert.equal(hasSupabaseAuthCookie([{ name: 'sb-abc-auth-token' }]), true);
+
+  const rejectedFallback = await withTimeout(
+    Promise.reject(new Error('network down')),
+    50,
+    'fallback'
+  );
+  assert.equal(rejectedFallback, 'fallback');
+
+  const slowFallback = await withTimeout(
+    new Promise<string>((resolve) => setTimeout(() => resolve('late'), 200)),
+    20,
+    'timed-out'
+  );
+  assert.equal(slowFallback, 'timed-out');
 });

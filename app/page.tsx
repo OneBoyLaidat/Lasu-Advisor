@@ -1,6 +1,12 @@
+import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
+import {
+  getSupabaseConfig,
+  hasSupabaseAuthCookie,
+  withTimeout,
+} from '@/lib/supabase/config';
 import { AppShell } from '@/components/app-shell';
 import { AuthPanel } from '@/components/auth-panel';
 import { Icon, type IconName } from '@/components/icons';
@@ -35,41 +41,44 @@ const ROLES = [
 ];
 
 export default async function Home() {
-  if (
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-  ) {
+  const config = getSupabaseConfig();
+  if (config.configured) {
     let shouldRedirect = false;
     try {
-      const supabase = await createClient();
-      const authCheck = await Promise.race([
-        supabase.auth.getUser(),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
-      ]);
-      const user = authCheck?.data?.user ?? null;
-      if (user) {
-        let { data: profile } = await supabase
-          .from('profiles')
-          .select('id')
-          .eq('id', user.id)
-          .maybeSingle();
-
-        if (!profile && process.env.SUPABASE_SERVICE_ROLE_KEY) {
-          const service = createAdminClient<Database>(
-            process.env.NEXT_PUBLIC_SUPABASE_URL,
-            process.env.SUPABASE_SERVICE_ROLE_KEY,
-            { auth: { autoRefreshToken: false, persistSession: false } }
+      const store = await cookies();
+      if (hasSupabaseAuthCookie(store.getAll())) {
+        const supabase = await createClient();
+        const authCheck = await withTimeout(supabase.auth.getUser(), 2500, null);
+        const user = authCheck?.data?.user ?? null;
+        if (user) {
+          const profileRes = await withTimeout(
+            Promise.resolve(
+              supabase.from('profiles').select('id').eq('id', user.id).maybeSingle()
+            ),
+            2500,
+            { data: null, error: null } as unknown as { data: { id: string } | null }
           );
-          const fallback = await service
-            .from('profiles')
-            .select('id')
-            .eq('id', user.id)
-            .maybeSingle();
-          profile = fallback.data;
-        }
+          let profile = profileRes?.data ?? null;
 
-        if (profile) {
-          shouldRedirect = true;
+          if (!profile && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+            const service = createAdminClient<Database>(
+              config.url,
+              process.env.SUPABASE_SERVICE_ROLE_KEY,
+              { auth: { autoRefreshToken: false, persistSession: false } }
+            );
+            const fallback = await withTimeout(
+              Promise.resolve(
+                service.from('profiles').select('id').eq('id', user.id).maybeSingle()
+              ),
+              2500,
+              { data: null, error: null } as unknown as { data: { id: string } | null }
+            );
+            profile = fallback?.data ?? null;
+          }
+
+          if (profile) {
+            shouldRedirect = true;
+          }
         }
       }
     } catch {

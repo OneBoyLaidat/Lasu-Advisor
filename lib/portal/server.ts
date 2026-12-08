@@ -1,6 +1,7 @@
 import { cache } from 'react';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
+import { getSupabaseConfig, withTimeout } from '@/lib/supabase/config';
 import {
   AT_RISK_CGPA_CUTOFF,
   calculateGradeFromScore,
@@ -51,10 +52,10 @@ import type {
 } from '@/lib/types';
 
 export function getServiceClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceKey) return null;
-  return createAdminClient<Database>(url, serviceKey, {
+  const config = getSupabaseConfig();
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!config.configured || !serviceKey) return null;
+  return createAdminClient<Database>(config.url, serviceKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 }
@@ -195,9 +196,8 @@ export const getAuthenticatedPortalContext = cache(
     | { authenticated: true; incomplete: true; profileErrorMessage?: string }
     | ({ authenticated: true; incomplete: false } & AuthenticatedPortalContext)
   > => {
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-    if (!supabaseUrl || !supabaseKey) {
+    const config = getSupabaseConfig();
+    if (!config.configured) {
       return { authenticated: false };
     }
 
@@ -205,8 +205,8 @@ export const getAuthenticatedPortalContext = cache(
     let user: { id: string; user_metadata?: Record<string, unknown> } | null = null;
     try {
       supabase = await createClient();
-      const authRes = await supabase.auth.getUser();
-      user = authRes.data.user;
+      const authRes = await withTimeout(supabase.auth.getUser(), 4500, null);
+      user = authRes?.data?.user ?? null;
     } catch {
       return { authenticated: false };
     }

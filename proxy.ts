@@ -1,17 +1,21 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import {
+  getSupabaseConfig,
+  hasSupabaseAuthCookie,
+  withTimeout,
+} from '@/lib/supabase/config';
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
 
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-  if (!url || !key) {
+  const config = getSupabaseConfig();
+  if (!config.configured || !hasSupabaseAuthCookie(request.cookies.getAll())) {
     return response;
   }
 
   try {
-    const supabase = createServerClient(url, key, {
+    const supabase = createServerClient(config.url, config.publishableKey, {
       cookies: {
         getAll: () => request.cookies.getAll(),
         setAll: (cookiesToSet) => {
@@ -26,10 +30,7 @@ export async function proxy(request: NextRequest) {
       },
     });
 
-    await Promise.race([
-      supabase.auth.getUser(),
-      new Promise((resolve) => setTimeout(resolve, 4000)),
-    ]);
+    await withTimeout(supabase.auth.getUser(), 2500, null);
   } catch {
     // Allow requests through if session refresh fails transiently.
   }
@@ -38,5 +39,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/', '/dashboard/:path*', '/api/:path*'],
+  matcher: ['/', '/dashboard/:path*'],
 };

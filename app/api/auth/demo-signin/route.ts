@@ -3,6 +3,7 @@ import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import type { Database } from '@/lib/database.types';
+import { getSupabaseConfig } from '@/lib/supabase/config';
 import {
   DEMO_PROFILES,
   getDemoAuthCredentials,
@@ -15,19 +16,21 @@ export const dynamic = 'force-dynamic';
 const VALID_KEYS = new Set<string>(DEMO_PROFILES.map((p) => p.key));
 
 export async function POST(request: Request) {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const publishable = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const config = getSupabaseConfig();
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
 
-  if (!url || !publishable || !serviceKey) {
+  if (!config.configured || !serviceKey) {
     return NextResponse.json(
       {
         error:
-          'Demo sign-in requires NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, and SUPABASE_SERVICE_ROLE_KEY on the server.',
+          'Demo sign-in requires valid NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, and SUPABASE_SERVICE_ROLE_KEY on the server.',
       },
       { status: 503 }
     );
   }
+
+  const url = config.url;
+  const publishable = config.publishableKey;
 
   let body: { roleKey?: string };
   try {
