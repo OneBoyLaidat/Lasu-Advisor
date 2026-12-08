@@ -13,7 +13,11 @@ import { normalizeMatric, studentAuthEmail } from '@/lib/identity';
 import { BrandLockup } from './brand';
 import { Icon } from './icons';
 
-import { DEMO_PROFILES, type DemoProfileKey } from '@/lib/demo-profiles';
+import {
+  DEMO_PROFILES,
+  type DemoProfileGroup,
+  type DemoProfileKey,
+} from '@/lib/demo-profiles';
 
 const ACADEMIC_SESSIONS = getAcademicSessions();
 
@@ -62,6 +66,7 @@ export function AuthPanel() {
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [demoLoadingKey, setDemoLoadingKey] = useState<DemoProfileKey | null>(null);
+  const [demoGroup, setDemoGroup] = useState<'all' | DemoProfileGroup>('all');
 
   async function handleDemoSignIn(roleKey: DemoProfileKey) {
     if (busy || demoLoadingKey) return;
@@ -913,10 +918,46 @@ export function AuthPanel() {
         <div className="demo-switcher" aria-label="One-click example profiles">
           <div className="demo-switcher-head">
             <span>One-click example profiles</span>
-            <span className="demo-switcher-note">100L–400L · All roles</span>
+            <span className="demo-switcher-note">5 Depts · All roles</span>
+          </div>
+          <div className="demo-filter-tabs" role="tablist" aria-label="Filter demo roles">
+            {(
+              [
+                { id: 'all', label: 'Key roles' },
+                { id: 'leadership', label: 'Dean / Admin' },
+                { id: 'hods', label: '5 HODs' },
+                { id: 'lecturers', label: 'Lecturers' },
+                { id: 'students', label: 'Students' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={demoGroup === tab.id}
+                className={demoGroup === tab.id ? 'active' : ''}
+                onClick={() => setDemoGroup(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
           <div className="demo-switcher-grid">
-            {DEMO_PROFILES.map((item) => {
+            {DEMO_PROFILES.filter((item) => {
+              if (demoGroup === 'all') {
+                return (
+                  item.key === 'dean' ||
+                  item.key === 'hod' ||
+                  item.key === 'hod_swe' ||
+                  item.key === 'lecturer' ||
+                  item.key === 'lecturer_unassigned' ||
+                  item.key === 'student' ||
+                  item.key === 'student_at_risk' ||
+                  item.key === 'admin'
+                );
+              }
+              return item.group === demoGroup;
+            }).map((item) => {
               const isItemBusy = demoLoadingKey === item.key;
               return (
                 <button

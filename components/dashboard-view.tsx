@@ -14,7 +14,9 @@ import type {
   CoverageClassRow,
   CoverageLecturerRow,
   DeanDashboardSummary,
+  DeanDepartmentOverviewRow,
   DeanDepartmentRiskRow,
+  DeanDepartmentStudentRow,
   DepartmentClassOption,
   DepartmentOption,
   FacultyOption,
@@ -216,6 +218,8 @@ export function DashboardView({
     riskBreakdown: DeanDepartmentRiskRow[];
     classCoverage?: CoverageClassRow[];
     lecturerRoster?: CoverageLecturerRow[];
+    departmentCards?: DeanDepartmentOverviewRow[];
+    departmentStudents?: DeanDepartmentStudentRow[];
   } | null;
   hodCohorts?: {
     levels: CohortLevelRow[];
@@ -276,6 +280,38 @@ export function DashboardView({
         trend_summary: 'CGPA is below Second Class Lower (2.40).',
         courses_passed: 0,
         carryovers: riskFallback.carryovers,
+        credits_earned: 0,
+        credits_required: 120,
+        submissions_count: 0,
+        semesters: [],
+      });
+      return;
+    }
+
+    const deanStudentFallback = deanData?.departmentStudents?.find(
+      (s) => s.user_id === userId
+    );
+    if (deanStudentFallback) {
+      setProfileModalStudent({
+        user_id: deanStudentFallback.user_id,
+        full_name: deanStudentFallback.full_name,
+        matric_no: deanStudentFallback.matric_no,
+        level: deanStudentFallback.level,
+        programme: deanStudentFallback.department_name,
+        admission_session: '',
+        cgpa: deanStudentFallback.cgpa,
+        cgpa_delta: deanStudentFallback.cgpa_delta,
+        cgpa_trend: 'flat',
+        degree_class: deanStudentFallback.degree_class,
+        is_at_risk: deanStudentFallback.is_at_risk,
+        last_semester_gpa: null,
+        trend_label: 'Awaiting history',
+        trend_severity: deanStudentFallback.is_at_risk ? 'danger' : 'neutral',
+        trend_summary: deanStudentFallback.is_at_risk
+          ? 'CGPA is below Second Class Lower (2.40).'
+          : 'Student standing tracked in departmental cohort.',
+        courses_passed: deanStudentFallback.courses_passed,
+        carryovers: deanStudentFallback.carryovers,
         credits_earned: 0,
         credits_required: 120,
         submissions_count: 0,
@@ -608,14 +644,17 @@ export function DashboardView({
         </>
       ) : null}
 
-      {/* FACULTY DEAN VIEW: Strictly scoped to assigned faculty (6 clickable cards + Coverage & Risk Modals, zero Create Faculty) */}
+      {/* FACULTY DEAN VIEW: Strictly scoped to assigned faculty (6 clickable KPI cards + 5 Department Cards + Filterable Drill-Down Modal) */}
       {profile.role === 'dean' && deanData ? (
         <DeanDashboardPanel
           summary={deanData.summary}
           initialRiskBreakdown={deanData.riskBreakdown}
           classCoverage={deanData.classCoverage}
           lecturerRoster={deanData.lecturerRoster}
+          departmentCards={deanData.departmentCards}
+          departmentStudents={deanData.departmentStudents}
           onSelectDepartmentForMeeting={focusDepartmentScheduler}
+          onOpenStudentProfile={openStudentProfile}
         />
       ) : null}
 

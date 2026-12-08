@@ -4,6 +4,7 @@ import {
   getAuthenticatedPortalContext,
   getHodCohortManagementData,
 } from '@/lib/portal/server';
+import { validateCohortAssignment } from '@/lib/scope';
 
 export const dynamic = 'force-dynamic';
 
@@ -214,37 +215,34 @@ export async function POST(request: Request) {
     );
   }
 
-  if (newAdvisor.department_id !== ctx.departmentId) {
-    return NextResponse.json(
-      { error: 'HOD can only assign lecturers within their own department.' },
-      { status: 403 }
-    );
-  }
-
-  // Enforce 1-level-per-lecturer rule strictly & support idempotent retry for same level
+  // Enforce 1-level-per-lecturer & strict same-department rules via shared guard
   const { data: existingAdvisorAssignments } = await writer
     .from('adviser_assignments')
     .select('id, department_id, level')
     .eq('lecturer_id', newAdvisor.id)
     .is('ends_at', null);
 
-  const sameLevelAssignment = (existingAdvisorAssignments ?? []).find(
-    (a) => a.department_id === ctx.departmentId && a.level === levelNum
-  );
-  const otherLevelAssignment = (existingAdvisorAssignments ?? []).find(
-    (a) => a.department_id !== ctx.departmentId || a.level !== levelNum
-  );
+  const guardCheck = validateCohortAssignment({
+    actorRole: ctx.profile.role,
+    actorDepartmentId: ctx.departmentId,
+    targetDepartmentId: ctx.departmentId,
+    targetLevel: levelNum,
+    lecturerDepartmentId: newAdvisor.department_id,
+    lecturerRole: newAdvisor.role,
+    lecturerExistingActiveLevels: (existingAdvisorAssignments ?? []).map((a) => ({
+      department_id: a.department_id,
+      level: a.level,
+    })),
+  });
 
-  if (otherLevelAssignment) {
+  if (!guardCheck.ok) {
     return NextResponse.json(
-      {
-        error: `${newAdvisor.full_name} is already assigned to ${otherLevelAssignment.level} Level. Unassign them from ${otherLevelAssignment.level} Level first.`,
-      },
-      { status: 409 }
+      { error: guardCheck.error },
+      { status: guardCheck.status }
     );
   }
 
-  if (sameLevelAssignment) {
+  if (guardCheck.idempotentNoOp) {
     const cohortData = await getHodCohortManagementData(ctx);
     return NextResponse.json({
       ok: true,
@@ -369,7 +367,7 @@ export async function POST(request: Request) {
       kind: 'advisor_reassigned' as const,
       title: 'Level advisor updated',
       body: `${newAdvisor.full_name} is now assigned as your ${levelNum} Level advisor. Previous conversations with a former advisor are archived in read-only mode.`,
-      href: '/dashboard/messages',
+      href: `/dashboard/messages?chatWith=${encodeURIComponent(newAdvisor.id)}`,
       metadata: {
         advisor_id: newAdvisor.id,
         level: levelNum,

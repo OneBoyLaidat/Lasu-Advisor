@@ -264,7 +264,7 @@ export async function POST(request: Request) {
       .eq('level', rawLevel)
       .is('ends_at', null);
 
-    await service.from('adviser_assignments').insert({
+    const { error: assignErr } = await service.from('adviser_assignments').insert({
       lecturer_id: createdAuth.user.id,
       department_id: departmentId,
       programme: deptName || 'Department Cohort',
@@ -272,19 +272,51 @@ export async function POST(request: Request) {
       level: rawLevel,
     });
 
-    const { data: deptStudents } = await service
-      .from('profiles')
-      .select('id')
-      .eq('role', 'student')
-      .eq('department_id', departmentId);
+    if (!assignErr) {
+      const { data: deptStudents } = await service
+        .from('profiles')
+        .select('id')
+        .eq('role', 'student')
+        .eq('department_id', departmentId);
 
-    const deptStudentIds = (deptStudents ?? []).map((s) => s.id);
-    if (deptStudentIds.length > 0) {
-      await service
-        .from('student_profiles')
-        .update({ assigned_advisor_id: createdAuth.user.id })
-        .in('user_id', deptStudentIds)
-        .eq('level', rawLevel);
+      const deptStudentIds = (deptStudents ?? []).map((s) => s.id);
+      if (deptStudentIds.length > 0) {
+        const { data: cohortStudents } = await service
+          .from('student_profiles')
+          .select('user_id')
+          .in('user_id', deptStudentIds)
+          .eq('level', rawLevel);
+
+        const cohortStudentIds = (cohortStudents ?? []).map((s) => s.user_id);
+        if (cohortStudentIds.length > 0) {
+          await service
+            .from('chats')
+            .update({
+              status: 'archived',
+              archived_at: now,
+              archived_reason: `${rawLevel} Level advisor assigned`,
+              updated_at: now,
+            })
+            .in('student_id', cohortStudentIds)
+            .eq('chat_kind', 'student_advisor')
+            .eq('status', 'active')
+            .neq('advisor_id', createdAuth.user.id);
+
+          await service.from('chats').insert(
+            cohortStudentIds.map((sid) => ({
+              student_id: sid,
+              advisor_id: createdAuth.user.id,
+              chat_kind: 'student_advisor' as const,
+              status: 'active' as const,
+            }))
+          );
+
+          await service
+            .from('student_profiles')
+            .update({ assigned_advisor_id: createdAuth.user.id })
+            .in('user_id', cohortStudentIds);
+        }
+      }
     }
   }
 

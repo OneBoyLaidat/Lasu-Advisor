@@ -33,5 +33,7 @@ export async function GET() {
     departments: data.scopedDepartments,
     classCoverage: data.classCoverage,
     lecturerRoster: data.lecturerRoster,
+    departmentCards: data.departmentCards,
+    departmentStudents: data.departmentStudents,
   });
 }

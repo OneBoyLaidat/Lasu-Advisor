@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import {
   getAuthenticatedPortalContext,
@@ -22,14 +23,20 @@ export default async function MessagesPage({
 
   const resolvedParams = await searchParams;
   const chatWith = resolvedParams?.chatWith?.trim() || null;
-  const { activeChats, archivedChats } = await getMessagesThreads(ctx, chatWith);
+  const { activeChats, archivedChats, ensuredChatId } = await getMessagesThreads(
+    ctx,
+    chatWith
+  );
 
   return (
-    <MessagesView
-      profile={ctx.profile}
-      initialActiveChats={activeChats}
-      initialArchivedChats={archivedChats}
-      initialChatWith={chatWith}
-    />
+    <Suspense fallback={null}>
+      <MessagesView
+        profile={ctx.profile}
+        initialActiveChats={activeChats}
+        initialArchivedChats={archivedChats}
+        initialChatWith={chatWith}
+        initialEnsuredChatId={ensuredChatId}
+      />
+    </Suspense>
   );
 }

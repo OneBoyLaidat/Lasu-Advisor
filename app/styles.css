@@ -3887,6 +3887,164 @@ textarea:focus {
   border-bottom: 1px solid var(--line);
 }
 
+/* Demo Role Filter Tabs */
+.demo-filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.demo-filter-tabs button {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.demo-filter-tabs button:hover {
+  border-color: var(--brand);
+  color: var(--ink);
+}
+
+.demo-filter-tabs button.active {
+  background: var(--brand-soft);
+  border-color: color-mix(in srgb, var(--brand) 36%, transparent);
+  color: var(--brand);
+}
+
+/* Faculty Dean 5-Department Oversight Grid & Drill-Down Modal */
+.dean-dept-section {
+  margin-top: 24px;
+}
+
+.dean-dept-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.dean-dept-card {
+  display: grid;
+  gap: 16px;
+  padding: 18px 20px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  align-content: space-between;
+}
+
+.dean-dept-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dean-dept-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dean-dept-title-row h3 {
+  margin: 0;
+  font-family: var(--font-display), 'Plus Jakarta Sans', sans-serif;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.dean-dept-hod-line {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.dean-dept-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.dean-dept-metrics > div {
+  display: grid;
+  gap: 3px;
+}
+
+.dean-dept-metrics span {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.dean-dept-metrics strong {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.dean-dept-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drilldown-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.dean-hod-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.dean-hod-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.dean-hod-pill > div {
+  display: grid;
+  gap: 2px;
+}
+
+.dean-hod-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--brand);
+}
+
+@media (max-width: 1060px) {
+  .dean-dept-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 860px) {
   .student-modal-summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3899,10 +4057,12 @@ textarea:focus {
 
 @media (max-width: 720px) {
   .coverage-summary-row,
-  .demo-switcher-grid {
+  .demo-switcher-grid,
+  .dean-dept-grid {
     grid-template-columns: 1fr;
   }
 }
+
 
 
 

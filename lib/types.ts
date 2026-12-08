@@ -449,3 +449,47 @@ export type HodLecturerPerformanceRow = {
   avg_cgpa: number | null;
   at_risk_count: number;
 };
+
+export type DeanDepartmentHodSummary = {
+  id: string;
+  full_name: string;
+  staff_id: string | null;
+  email: string | null;
+};
+
+export type DeanDepartmentOverviewRow = {
+  department_id: string;
+  department_name: string;
+  department_code: string;
+  hod: DeanDepartmentHodSummary | null;
+  assigned_classes: number;
+  total_classes: number;
+  unassigned_levels: number[];
+  lecturer_count: number;
+  assigned_lecturers: number;
+  unassigned_lecturers: number;
+  student_count: number;
+  graded_count: number;
+  avg_cgpa: number | null;
+  at_risk_count: number;
+  carryover_total: number;
+};
+
+export type DeanDepartmentStudentRow = {
+  user_id: string;
+  full_name: string;
+  matric_no: string;
+  department_id: string;
+  department_name: string;
+  department_code: string;
+  level: number;
+  cgpa: number | null;
+  cgpa_delta: number | null;
+  degree_class: DegreeClassification;
+  is_at_risk: boolean;
+  carryovers: number;
+  courses_passed: number;
+  advisor_id: string | null;
+  advisor_name: string | null;
+};
+

@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { calculateGradeFromScore } from '@/lib/academic';
+import { calculateGradeFromScore, COHORT_LEVELS } from '@/lib/academic';
 import {
   DEMO_PROFILES,
   type DemoProfileKey,
@@ -9,66 +9,214 @@ import type { Database } from '@/lib/database.types';
 
 export { DEMO_PROFILES, type DemoProfileKey };
 
-const DEMO_STAFF = [
+type DeptCode = 'CSC' | 'SWE' | 'CYB' | 'DAS' | 'ICT';
+
+const FACULTY_DEPARTMENTS: ReadonlyArray<{ code: DeptCode; name: string }> = [
+  { code: 'CSC', name: 'Computer Science' },
+  { code: 'SWE', name: 'Software Engineering' },
+  { code: 'CYB', name: 'Cybersecurity' },
+  { code: 'DAS', name: 'Data Science' },
+  { code: 'ICT', name: 'Information and Communication Technology' },
+];
+
+const DEMO_STAFF: ReadonlyArray<{
+  key: string;
+  fullName: string;
+  email: string;
+  staffId: string;
+  role: 'lecturer' | 'hod' | 'dean' | 'admin';
+  deptCode: DeptCode | null;
+}> = [
+  // CSC staff (preserves existing test emails & staff IDs)
   {
     key: 'lecturer',
     fullName: 'Dr. Amina Bello',
     email: 'lecturer.test@lasuadvisor.test',
     staffId: 'TEST/LECT/001',
-    role: 'lecturer' as const,
+    role: 'lecturer',
+    deptCode: 'CSC',
   },
   {
     key: 'lecturer2',
     fullName: 'Dr. Ibrahim Musa',
     email: 'lecturer2.test@lasuadvisor.test',
     staffId: 'TEST/LECT/002',
-    role: 'lecturer' as const,
+    role: 'lecturer',
+    deptCode: 'CSC',
   },
   {
     key: 'lecturer3',
     fullName: 'Mrs. Folake Ogunleye',
     email: 'lecturer3.test@lasuadvisor.test',
     staffId: 'TEST/LECT/003',
-    role: 'lecturer' as const,
+    role: 'lecturer',
+    deptCode: 'CSC',
   },
   {
     key: 'lecturer4',
     fullName: 'Mr. Kehinde Balogun',
     email: 'lecturer4.test@lasuadvisor.test',
     staffId: 'TEST/LECT/004',
-    role: 'lecturer' as const,
+    role: 'lecturer',
+    deptCode: 'CSC',
   },
   {
     key: 'hod',
     fullName: 'Dr. Chinedu Okafor',
     email: 'hod.test@lasuadvisor.test',
     staffId: 'TEST/HOD/001',
-    role: 'hod' as const,
+    role: 'hod',
+    deptCode: 'CSC',
   },
+
+  // SWE staff
+  {
+    key: 'hod_swe',
+    fullName: 'Dr. Babatunde Adesina',
+    email: 'hod.swe@lasuadvisor.test',
+    staffId: 'TEST/HOD/SWE01',
+    role: 'hod',
+    deptCode: 'SWE',
+  },
+  {
+    key: 'lecturer_swe',
+    fullName: 'Dr. Toluwani Akinola',
+    email: 'lecturer.swe@lasuadvisor.test',
+    staffId: 'TEST/SWE/001',
+    role: 'lecturer',
+    deptCode: 'SWE',
+  },
+  {
+    key: 'lecturer_swe_unassigned',
+    fullName: 'Mr. Segun Fashola',
+    email: 'lecturer2.swe@lasuadvisor.test',
+    staffId: 'TEST/SWE/002',
+    role: 'lecturer',
+    deptCode: 'SWE',
+  },
+
+  // CYB staff
+  {
+    key: 'hod_cyb',
+    fullName: 'Dr. Ngozi Eze',
+    email: 'hod.cyb@lasuadvisor.test',
+    staffId: 'TEST/HOD/CYB01',
+    role: 'hod',
+    deptCode: 'CYB',
+  },
+  {
+    key: 'lecturer_cyb',
+    fullName: 'Dr. Rukayat Sanni',
+    email: 'lecturer.cyb@lasuadvisor.test',
+    staffId: 'TEST/CYB/001',
+    role: 'lecturer',
+    deptCode: 'CYB',
+  },
+  {
+    key: 'lecturer_cyb_unassigned',
+    fullName: 'Mr. Victor Nwachukwu',
+    email: 'lecturer2.cyb@lasuadvisor.test',
+    staffId: 'TEST/CYB/002',
+    role: 'lecturer',
+    deptCode: 'CYB',
+  },
+
+  // DAS staff
+  {
+    key: 'hod_das',
+    fullName: 'Dr. Musa Abdullahi',
+    email: 'hod.das@lasuadvisor.test',
+    staffId: 'TEST/HOD/DAS01',
+    role: 'hod',
+    deptCode: 'DAS',
+  },
+  {
+    key: 'lecturer_das',
+    fullName: 'Dr. Damilola Ojo',
+    email: 'lecturer.das@lasuadvisor.test',
+    staffId: 'TEST/DAS/001',
+    role: 'lecturer',
+    deptCode: 'DAS',
+  },
+  {
+    key: 'lecturer_das_unassigned',
+    fullName: 'Mrs. Halima Danjuma',
+    email: 'lecturer2.das@lasuadvisor.test',
+    staffId: 'TEST/DAS/002',
+    role: 'lecturer',
+    deptCode: 'DAS',
+  },
+
+  // ICT staff
+  {
+    key: 'hod_ict',
+    fullName: 'Dr. Kemi Adeola',
+    email: 'hod.ict@lasuadvisor.test',
+    staffId: 'TEST/HOD/ICT01',
+    role: 'hod',
+    deptCode: 'ICT',
+  },
+  {
+    key: 'lecturer_ict',
+    fullName: 'Dr. Olumide Balogun',
+    email: 'lecturer.ict@lasuadvisor.test',
+    staffId: 'TEST/ICT/001',
+    role: 'lecturer',
+    deptCode: 'ICT',
+  },
+  {
+    key: 'lecturer_ict_unassigned',
+    fullName: 'Ms. Chioma Nwankwo',
+    email: 'lecturer2.ict@lasuadvisor.test',
+    staffId: 'TEST/ICT/002',
+    role: 'lecturer',
+    deptCode: 'ICT',
+  },
+
+  // Faculty Dean & Central Admin
   {
     key: 'dean',
     fullName: 'Prof. Ifeoma Adeyemi',
     email: 'dean.test@lasuadvisor.test',
     staffId: 'TEST/DEAN/001',
-    role: 'dean' as const,
+    role: 'dean',
+    deptCode: null,
   },
   {
     key: 'admin',
     fullName: 'LASU Test Administrator',
     email: 'admin.test@lasuadvisor.test',
     staffId: 'TEST/ADMIN/001',
-    role: 'admin' as const,
+    role: 'admin',
+    deptCode: null,
   },
-] as const;
+];
 
-const DEMO_STUDENTS = [
+const DEMO_STUDENTS: ReadonlyArray<{
+  key: string;
+  fullName: string;
+  matricNo: string;
+  deptCode: DeptCode;
+  level: number;
+  admissionSession: string;
+  entryMode: 'utme' | 'direct_entry';
+  advisorKey: string | null;
+  semesters: ReadonlyArray<{
+    session: string;
+    semester: 1 | 2;
+    courses: ReadonlyArray<{ code: string; title: string; units: number; score: number }>;
+  }>;
+}> = [
+  // Computer Science (CSC)
   {
     key: 'student',
     fullName: 'Tunde Adewale',
     matricNo: 'CSC/26/0001',
+    deptCode: 'CSC',
     level: 300,
     admissionSession: '2024/2025',
-    entryMode: 'utme' as const,
+    entryMode: 'utme',
+    advisorKey: 'lecturer',
     semesters: [
       {
         session: '2024/2025',
@@ -94,9 +242,11 @@ const DEMO_STUDENTS = [
     key: 'student2',
     fullName: 'Zainab Lawal',
     matricNo: 'CSC/26/0002',
+    deptCode: 'CSC',
     level: 300,
     admissionSession: '2024/2025',
-    entryMode: 'utme' as const,
+    entryMode: 'utme',
+    advisorKey: 'lecturer',
     semesters: [
       {
         session: '2024/2025',
@@ -122,9 +272,11 @@ const DEMO_STUDENTS = [
     key: 'student3',
     fullName: 'Emeka Nwosu',
     matricNo: 'CSC/26/0003',
+    deptCode: 'CSC',
     level: 100,
     admissionSession: '2026/2027',
-    entryMode: 'utme' as const,
+    entryMode: 'utme',
+    advisorKey: 'lecturer2',
     semesters: [
       {
         session: '2026/2027',
@@ -141,9 +293,11 @@ const DEMO_STUDENTS = [
     key: 'student4',
     fullName: 'Sadiq Abubakar',
     matricNo: 'CSC/26/0004',
+    deptCode: 'CSC',
     level: 200,
     admissionSession: '2025/2026',
-    entryMode: 'utme' as const,
+    entryMode: 'utme',
+    advisorKey: null,
     semesters: [
       {
         session: '2025/2026',
@@ -159,9 +313,11 @@ const DEMO_STUDENTS = [
     key: 'student5',
     fullName: 'Chisom Okafor',
     matricNo: 'CSC/23/0005',
+    deptCode: 'CSC',
     level: 400,
     admissionSession: '2023/2024',
-    entryMode: 'direct_entry' as const,
+    entryMode: 'direct_entry',
+    advisorKey: null,
     semesters: [
       {
         session: '2025/2026',
@@ -174,7 +330,177 @@ const DEMO_STUDENTS = [
       },
     ],
   },
-] as const;
+
+  // Software Engineering (SWE)
+  {
+    key: 'student_swe1',
+    fullName: 'Damilare Ogunbiyi',
+    matricNo: 'SWE/26/0001',
+    deptCode: 'SWE',
+    level: 200,
+    admissionSession: '2025/2026',
+    entryMode: 'utme',
+    advisorKey: 'lecturer_swe',
+    semesters: [
+      {
+        session: '2025/2026',
+        semester: 1,
+        courses: [
+          { code: 'SWE 201', title: 'Software Design & Architecture', units: 3, score: 78 },
+          { code: 'SWE 203', title: 'Object-Oriented Modelling', units: 3, score: 71 },
+          { code: 'CSC 201', title: 'Computer Programming I', units: 3, score: 67 },
+        ],
+      },
+    ],
+  },
+  {
+    key: 'student_swe2',
+    fullName: 'Tobi Adeyinka',
+    matricNo: 'SWE/26/0002',
+    deptCode: 'SWE',
+    level: 200,
+    admissionSession: '2025/2026',
+    entryMode: 'utme',
+    advisorKey: 'lecturer_swe',
+    semesters: [
+      {
+        session: '2025/2026',
+        semester: 1,
+        courses: [
+          { code: 'SWE 201', title: 'Software Design & Architecture', units: 3, score: 38 },
+          { code: 'SWE 203', title: 'Object-Oriented Modelling', units: 3, score: 45 },
+          { code: 'CSC 201', title: 'Computer Programming I', units: 3, score: 47 },
+        ],
+      },
+    ],
+  },
+
+  // Cybersecurity (CYB)
+  {
+    key: 'student_cyb1',
+    fullName: 'Favour Chukwu',
+    matricNo: 'CYB/26/0001',
+    deptCode: 'CYB',
+    level: 300,
+    admissionSession: '2024/2025',
+    entryMode: 'utme',
+    advisorKey: 'lecturer_cyb',
+    semesters: [
+      {
+        session: '2025/2026',
+        semester: 1,
+        courses: [
+          { code: 'CYB 301', title: 'Network & Perimeter Security', units: 3, score: 73 },
+          { code: 'CYB 303', title: 'Applied Cryptography', units: 3, score: 68 },
+        ],
+      },
+    ],
+  },
+  {
+    key: 'student_cyb2',
+    fullName: 'Ibrahim Garba',
+    matricNo: 'CYB/26/0002',
+    deptCode: 'CYB',
+    level: 300,
+    admissionSession: '2024/2025',
+    entryMode: 'utme',
+    advisorKey: 'lecturer_cyb',
+    semesters: [
+      {
+        session: '2025/2026',
+        semester: 1,
+        courses: [
+          { code: 'CYB 301', title: 'Network & Perimeter Security', units: 3, score: 35 },
+          { code: 'CYB 303', title: 'Applied Cryptography', units: 3, score: 43 },
+        ],
+      },
+    ],
+  },
+
+  // Data Science (DAS)
+  {
+    key: 'student_das1',
+    fullName: 'Grace Oladipo',
+    matricNo: 'DAS/26/0001',
+    deptCode: 'DAS',
+    level: 200,
+    admissionSession: '2025/2026',
+    entryMode: 'utme',
+    advisorKey: 'lecturer_das',
+    semesters: [
+      {
+        session: '2025/2026',
+        semester: 1,
+        courses: [
+          { code: 'DAS 201', title: 'Statistical Computing', units: 3, score: 80 },
+          { code: 'DAS 203', title: 'Data Wrangling & Ethics', units: 3, score: 72 },
+        ],
+      },
+    ],
+  },
+  {
+    key: 'student_das2',
+    fullName: 'Aisha Mohammed',
+    matricNo: 'DAS/26/0002',
+    deptCode: 'DAS',
+    level: 200,
+    admissionSession: '2025/2026',
+    entryMode: 'utme',
+    advisorKey: 'lecturer_das',
+    semesters: [
+      {
+        session: '2025/2026',
+        semester: 1,
+        courses: [
+          { code: 'DAS 201', title: 'Statistical Computing', units: 3, score: 36 },
+          { code: 'DAS 203', title: 'Data Wrangling & Ethics', units: 3, score: 41 },
+        ],
+      },
+    ],
+  },
+
+  // Information and Communication Technology (ICT)
+  {
+    key: 'student_ict1',
+    fullName: 'Samuel Adekunle',
+    matricNo: 'ICT/26/0001',
+    deptCode: 'ICT',
+    level: 100,
+    admissionSession: '2026/2027',
+    entryMode: 'utme',
+    advisorKey: 'lecturer_ict',
+    semesters: [
+      {
+        session: '2026/2027',
+        semester: 1,
+        courses: [
+          { code: 'ICT 101', title: 'Information Systems Fundamentals', units: 3, score: 74 },
+          { code: 'ICT 103', title: 'Telecommunications Basics', units: 3, score: 65 },
+        ],
+      },
+    ],
+  },
+  {
+    key: 'student_ict2',
+    fullName: 'Blessing Okafor',
+    matricNo: 'ICT/23/0002',
+    deptCode: 'ICT',
+    level: 400,
+    admissionSession: '2023/2024',
+    entryMode: 'direct_entry',
+    advisorKey: null,
+    semesters: [
+      {
+        session: '2025/2026',
+        semester: 1,
+        courses: [
+          { code: 'ICT 401', title: 'Enterprise Network Architecture', units: 3, score: 71 },
+          { code: 'ICT 403', title: 'IT Governance & Policy', units: 3, score: 66 },
+        ],
+      },
+    ],
+  },
+];
 
 export function getDemoAuthCredentials(roleKey: DemoProfileKey): {
   email: string;
@@ -190,12 +516,26 @@ export function getDemoAuthCredentials(roleKey: DemoProfileKey): {
       return { email: studentAuthEmail('CSC/26/0004'), password };
     case 'student_400':
       return { email: studentAuthEmail('CSC/23/0005'), password };
+    case 'student_swe':
+      return { email: studentAuthEmail('SWE/26/0001'), password };
+    case 'student_das':
+      return { email: studentAuthEmail('DAS/26/0002'), password };
     case 'lecturer':
       return { email: 'lecturer.test@lasuadvisor.test', password };
     case 'lecturer_unassigned':
       return { email: 'lecturer3.test@lasuadvisor.test', password };
+    case 'lecturer_swe':
+      return { email: 'lecturer.swe@lasuadvisor.test', password };
     case 'hod':
       return { email: 'hod.test@lasuadvisor.test', password };
+    case 'hod_swe':
+      return { email: 'hod.swe@lasuadvisor.test', password };
+    case 'hod_cyb':
+      return { email: 'hod.cyb@lasuadvisor.test', password };
+    case 'hod_das':
+      return { email: 'hod.das@lasuadvisor.test', password };
+    case 'hod_ict':
+      return { email: 'hod.ict@lasuadvisor.test', password };
     case 'dean':
       return { email: 'dean.test@lasuadvisor.test', password };
     case 'admin':
@@ -206,17 +546,92 @@ export function getDemoAuthCredentials(roleKey: DemoProfileKey): {
 export async function seedDemoDataset(service: SupabaseClient<Database>) {
   const password = process.env.DEMO_SEED_PASSWORD || 'LasuTest!2026';
 
-  const { data: department, error: departmentError } = await service
+  // 1. Ensure primary faculty and all 5 departments (CSC, SWE, CYB, DAS, ICT) + 100L-400L classes
+  let { data: cscDept } = await service
     .from('departments')
-    .select('id,faculty_id,name')
+    .select('id, faculty_id, name, code')
     .eq('code', 'CSC')
-    .single();
-  if (departmentError || !department) {
-    throw new Error(
-      'Computer Science department is missing. Apply the Supabase migrations first.'
+    .maybeSingle();
+
+  let primaryFacultyId = cscDept?.faculty_id ?? null;
+  if (!primaryFacultyId) {
+    const { data: existingFac } = await service
+      .from('faculties')
+      .select('id')
+      .order('name', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (existingFac?.id) {
+      primaryFacultyId = existingFac.id;
+    } else {
+      const { data: createdFac, error: facErr } = await service
+        .from('faculties')
+        .insert({ name: 'Faculty of Computing & Information Technology' })
+        .select('id')
+        .single();
+      if (facErr || !createdFac) {
+        throw new Error(facErr?.message ?? 'Could not create primary faculty.');
+      }
+      primaryFacultyId = createdFac.id;
+    }
+  }
+
+  const deptMap = new Map<DeptCode, { id: string; faculty_id: string; name: string }>();
+
+  for (const spec of FACULTY_DEPARTMENTS) {
+    const { data: existingDept } = await service
+      .from('departments')
+      .select('id, faculty_id, name, code')
+      .eq('code', spec.code)
+      .maybeSingle();
+
+    if (existingDept) {
+      if (existingDept.faculty_id !== primaryFacultyId || existingDept.name !== spec.name) {
+        await service
+          .from('departments')
+          .update({ faculty_id: primaryFacultyId, name: spec.name })
+          .eq('id', existingDept.id);
+      }
+      deptMap.set(spec.code, {
+        id: existingDept.id,
+        faculty_id: primaryFacultyId,
+        name: spec.name,
+      });
+    } else {
+      const { data: insertedDept, error: deptInsErr } = await service
+        .from('departments')
+        .insert({
+          code: spec.code,
+          name: spec.name,
+          faculty_id: primaryFacultyId,
+        })
+        .select('id, faculty_id, name')
+        .single();
+      if (deptInsErr || !insertedDept) {
+        throw new Error(deptInsErr?.message ?? `Could not create ${spec.code} department.`);
+      }
+      deptMap.set(spec.code, insertedDept);
+    }
+  }
+
+  cscDept = deptMap.get('CSC')
+    ? { ...deptMap.get('CSC')!, code: 'CSC' }
+    : cscDept;
+
+  // Ensure 100L-400L classes exist for all 5 departments
+  for (const dept of deptMap.values()) {
+    await service.from('department_classes').upsert(
+      COHORT_LEVELS.map((level) => ({
+        department_id: dept.id,
+        level,
+        is_active: true,
+      })),
+      { onConflict: 'department_id,level' }
     );
   }
 
+  // 2. List auth users once for fast idempotent lookup
   const users = new Map<string, string>();
   let page = 1;
   while (true) {
@@ -255,11 +670,12 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
     return data.user.id;
   }
 
-  // 1. Seed staff (2 assigned lecturers, 2 unassigned lecturers, HOD, Dean, Admin)
+  // 3. Seed staff across all 5 departments + Dean + Admin
   const staffIds: Record<string, string> = {};
   for (const member of DEMO_STAFF) {
     const id = await ensureUser(member.email, { account_type: 'staff' });
     staffIds[member.key] = id;
+    const dept = member.deptCode ? deptMap.get(member.deptCode) ?? null : null;
     const { error } = await service.from('profiles').upsert(
       {
         id,
@@ -268,41 +684,55 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
         staff_id: member.staffId,
         role: member.role,
         department_id:
-          member.role === 'admin' || member.role === 'dean' ? null : department.id,
-        faculty_id: member.role === 'admin' ? null : department.faculty_id,
+          member.role === 'admin' || member.role === 'dean' ? null : dept?.id ?? null,
+        faculty_id: member.role === 'admin' ? null : primaryFacultyId,
       },
       { onConflict: 'id' }
     );
     if (error) throw new Error(error.message);
   }
 
-  // 2. Seed cohort assignments: 300L -> lecturer, 100L -> lecturer2 (1 active level per lecturer; 200L/400L unassigned)
-  const cohortPlan = [
-    { level: 300, admissionSession: '2024/2025', lecturerId: staffIds.lecturer },
-    { level: 100, admissionSession: '2026/2027', lecturerId: staffIds.lecturer2 },
+  // 4. Seed same-department cohort assignments (1 active level per lecturer)
+  const cohortPlan: ReadonlyArray<{
+    deptCode: DeptCode;
+    level: number;
+    admissionSession: string;
+    lecturerKey: string;
+  }> = [
+    { deptCode: 'CSC', level: 300, admissionSession: '2024/2025', lecturerKey: 'lecturer' },
+    { deptCode: 'CSC', level: 100, admissionSession: '2026/2027', lecturerKey: 'lecturer2' },
+    { deptCode: 'SWE', level: 200, admissionSession: '2025/2026', lecturerKey: 'lecturer_swe' },
+    { deptCode: 'CYB', level: 300, admissionSession: '2024/2025', lecturerKey: 'lecturer_cyb' },
+    { deptCode: 'DAS', level: 200, admissionSession: '2025/2026', lecturerKey: 'lecturer_das' },
+    { deptCode: 'ICT', level: 100, admissionSession: '2026/2027', lecturerKey: 'lecturer_ict' },
   ];
+
   for (const cp of cohortPlan) {
+    const dept = deptMap.get(cp.deptCode);
+    const lecturerId = staffIds[cp.lecturerKey];
+    if (!dept || !lecturerId) continue;
+
     const [{ data: existingForLevel }, { data: existingForLecturer }] = await Promise.all([
       service
         .from('adviser_assignments')
         .select('id')
-        .eq('department_id', department.id)
+        .eq('department_id', dept.id)
         .eq('level', cp.level)
         .is('ends_at', null)
         .maybeSingle(),
       service
         .from('adviser_assignments')
         .select('id')
-        .eq('lecturer_id', cp.lecturerId)
+        .eq('lecturer_id', lecturerId)
         .is('ends_at', null)
         .maybeSingle(),
     ]);
 
     if (!existingForLevel && !existingForLecturer) {
       const { error } = await service.from('adviser_assignments').insert({
-        lecturer_id: cp.lecturerId,
-        department_id: department.id,
-        programme: department.name,
+        lecturer_id: lecturerId,
+        department_id: dept.id,
+        programme: dept.name,
         admission_session: cp.admissionSession,
         level: cp.level,
       });
@@ -310,15 +740,18 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
     }
   }
 
-  // 3. Seed realistic students across 100L-400L + graded courses
+  // 5. Seed realistic students across all 5 departments + graded courses
   const studentIds: Record<string, string> = {};
   for (const st of DEMO_STUDENTS) {
+    const dept = deptMap.get(st.deptCode);
+    if (!dept) continue;
+
     const studentMeta = {
       account_type: 'student',
       full_name: st.fullName,
       matric_no: st.matricNo,
-      department: department.name,
-      programme: department.name,
+      department: dept.name,
+      programme: dept.name,
       level: String(st.level),
       admission_session: st.admissionSession,
       entry_mode: st.entryMode,
@@ -333,25 +766,20 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
         email: null,
         staff_id: null,
         role: 'student',
-        department_id: department.id,
-        faculty_id: department.faculty_id,
+        department_id: dept.id,
+        faculty_id: primaryFacultyId,
       },
       { onConflict: 'id' }
     );
     if (studentProfileErr) throw new Error(studentProfileErr.message);
 
-    const assignedAdvisorId =
-      st.level === 300
-        ? staffIds.lecturer
-        : st.level === 100
-          ? staffIds.lecturer2
-          : null;
+    const assignedAdvisorId = st.advisorKey ? staffIds[st.advisorKey] ?? null : null;
 
     await service.from('student_profiles').upsert(
       {
         user_id: sid,
         matric_no: st.matricNo,
-        programme: department.name,
+        programme: dept.name,
         level: st.level,
         admission_session: st.admissionSession,
         entry_mode: st.entryMode,
@@ -424,15 +852,31 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
     }
   }
 
-  // 4. Seed starter active chat messages for HOD, lecturers, and students
+  // 6. Seed starter active chat messages across Dean, HODs, lecturers, and students
   const starterPairs = [
+    {
+      a: staffIds.dean,
+      b: staffIds.hod,
+      kind: 'staff' as const,
+      sender: staffIds.dean,
+      recipient: staffIds.hod,
+      body: 'Please verify 200L and 400L advisor allocations in Computer Science before Friday.',
+    },
+    {
+      a: staffIds.dean,
+      b: staffIds.hod_swe,
+      kind: 'staff' as const,
+      sender: staffIds.dean,
+      recipient: staffIds.hod_swe,
+      body: 'Share Software Engineering 200L at-risk advising outcomes ahead of the faculty review.',
+    },
     {
       a: staffIds.hod,
       b: staffIds.lecturer,
       kind: 'staff' as const,
       sender: staffIds.hod,
       recipient: staffIds.lecturer,
-      body: 'Please prioritize advising follow-ups for 300L students showing a GPA drop this term.',
+      body: 'Please prioritize advising follow-ups for 300L CSC students showing a GPA drop this term.',
     },
     {
       a: staffIds.hod,
@@ -458,9 +902,26 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
       recipient: studentIds.student2,
       body: 'Let us review your CSC 202 carryover retake plan before registration closes.',
     },
+    {
+      a: studentIds.student_swe1,
+      b: staffIds.lecturer_swe,
+      kind: 'student_advisor' as const,
+      sender: staffIds.lecturer_swe,
+      recipient: studentIds.student_swe1,
+      body: 'Welcome to 200L Software Engineering advising. Reach out here whenever you need course guidance.',
+    },
+    {
+      a: studentIds.student_das2,
+      b: staffIds.lecturer_das,
+      kind: 'student_advisor' as const,
+      sender: staffIds.lecturer_das,
+      recipient: studentIds.student_das2,
+      body: 'Let us schedule a 200L Data Science advising check-in for DAS 201 recovery.',
+    },
   ];
 
   for (const pair of starterPairs) {
+    if (!pair.a || !pair.b) continue;
     const { data: existingChat } = await service
       .from('chats')
       .select('id')
@@ -501,25 +962,27 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
     }
   }
 
-  // 5. Seed starter advising meeting if empty
-  const { count: meetingCount } = await service
-    .from('advising_meetings')
-    .select('id', { count: 'exact', head: true })
-    .eq('student_id', studentIds.student2);
-  if ((meetingCount ?? 0) === 0) {
-    const tomorrow = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
-    await service.from('advising_meetings').insert({
-      student_id: studentIds.student2,
-      advisor_id: staffIds.lecturer,
-      requested_by: staffIds.lecturer,
-      title: 'Academic Recovery & Carryover Review',
-      agenda: 'Review CSC 202 carryover retake strategy and semester GPA recovery plan.',
-      meeting_mode: 'in_person',
-      location_or_link: 'CSC Advising Office · Room 104',
-      scheduled_for: tomorrow,
-      duration_minutes: 30,
-      status: 'confirmed',
-    });
+  // 7. Seed starter advising meeting if empty
+  if (studentIds.student2 && staffIds.lecturer) {
+    const { count: meetingCount } = await service
+      .from('advising_meetings')
+      .select('id', { count: 'exact', head: true })
+      .eq('student_id', studentIds.student2);
+    if ((meetingCount ?? 0) === 0) {
+      const tomorrow = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+      await service.from('advising_meetings').insert({
+        student_id: studentIds.student2,
+        advisor_id: staffIds.lecturer,
+        requested_by: staffIds.lecturer,
+        title: 'Academic Recovery & Carryover Review',
+        agenda: 'Review CSC 202 carryover retake strategy and semester GPA recovery plan.',
+        meeting_mode: 'in_person',
+        location_or_link: 'CSC Advising Office · Room 104',
+        scheduled_for: tomorrow,
+        duration_minutes: 30,
+        status: 'confirmed',
+      });
+    }
   }
 
   return {
@@ -531,9 +994,9 @@ export async function seedDemoDataset(service: SupabaseClient<Database>) {
       unassignedStudent: { identifier: 'CSC/26/0004' },
       graduatingStudent: { identifier: 'CSC/23/0005' },
       lecturer: { email: DEMO_STAFF[0].email },
-      hod: { email: DEMO_STAFF[4].email },
-      dean: { email: DEMO_STAFF[5].email },
-      admin: { email: DEMO_STAFF[6].email },
+      hod: { email: 'hod.test@lasuadvisor.test' },
+      dean: { email: 'dean.test@lasuadvisor.test' },
+      admin: { email: 'admin.test@lasuadvisor.test' },
     },
   };
 }

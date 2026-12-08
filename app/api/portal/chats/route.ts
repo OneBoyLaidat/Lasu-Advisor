@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import {
+  ensureAuthorizedDirectChat,
   getAuthenticatedPortalContext,
   getMessagesThreads,
 } from '@/lib/portal/server';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
   const ctx = await getAuthenticatedPortalContext();
   if (!ctx.authenticated) {
     return NextResponse.json({ error: 'Unauthenticated' }, { status: 401 });
@@ -15,8 +16,22 @@ export async function GET() {
     return NextResponse.json({ error: 'Profile incomplete' }, { status: 409 });
   }
 
-  const threads = await getMessagesThreads(ctx);
-  return NextResponse.json(threads);
+  const { searchParams } = new URL(request.url);
+  const chatWith = searchParams.get('chatWith')?.trim() || null;
+
+  const threads = await getMessagesThreads(ctx, chatWith);
+  let deepLinkError: string | null = null;
+  if (chatWith && chatWith !== ctx.userId && !threads.ensuredChatId) {
+    const check = await ensureAuthorizedDirectChat(ctx, chatWith);
+    if (!check.ok) {
+      deepLinkError = check.error;
+    }
+  }
+
+  return NextResponse.json({
+    ...threads,
+    deepLinkError,
+  });
 }
 
 export async function POST(request: Request) {
@@ -28,15 +43,29 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Profile incomplete' }, { status: 409 });
   }
 
-  let payload: { chatId?: string; body?: string };
+  let payload: { chatId?: string; recipientId?: string; body?: string };
   try {
-    payload = (await request.json()) as { chatId?: string; body?: string };
+    payload = (await request.json()) as {
+      chatId?: string;
+      recipientId?: string;
+      body?: string;
+    };
   } catch {
     return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
   }
 
-  const chatId = (payload.chatId || '').trim();
+  let chatId = (payload.chatId || '').trim();
+  const targetRecipientId = (payload.recipientId || '').trim();
   const body = (payload.body || '').trim();
+
+  if (!chatId && targetRecipientId) {
+    const ensured = await ensureAuthorizedDirectChat(ctx, targetRecipientId);
+    if (!ensured.ok) {
+      return NextResponse.json({ error: ensured.error }, { status: ensured.status });
+    }
+    chatId = ensured.chatId;
+  }
+
   if (!chatId) {
     return NextResponse.json({ error: 'Chat ID is required.' }, { status: 400 });
   }
@@ -132,6 +161,15 @@ export async function POST(request: Request) {
     .from('chats')
     .update({ updated_at: inserted.created_at })
     .eq('id', chat.id);
+
+  await writer.from('notifications').insert({
+    user_id: recipientId,
+    kind: 'message',
+    title: `Message from ${ctx.profile.full_name}`,
+    body: body.slice(0, 140),
+    href: `/dashboard/messages?chatWith=${encodeURIComponent(ctx.userId)}`,
+    metadata: { chat_id: chat.id, sender_id: ctx.userId },
+  });
 
   return NextResponse.json(
     {

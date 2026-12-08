@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/browser';
 import type { ChatMessage, ChatThread, Profile } from '@/lib/types';
@@ -51,18 +52,28 @@ export function MessagesView({
   initialActiveChats,
   initialArchivedChats,
   initialChatWith = null,
+  initialEnsuredChatId = null,
 }: {
   profile: Profile;
   initialActiveChats: ChatThread[];
   initialArchivedChats: ChatThread[];
   initialChatWith?: string | null;
+  initialEnsuredChatId?: string | null;
 }) {
-  const deepLinkedActive = initialChatWith
-    ? initialActiveChats.find((c) => c.partner.user_id === initialChatWith) ?? null
+  const searchParams = useSearchParams();
+  const activeChatWith =
+    searchParams.get('chatWith')?.trim() || initialChatWith || null;
+
+  const deepLinkedActive = activeChatWith
+    ? initialActiveChats.find(
+        (c) =>
+          c.partner.user_id === activeChatWith ||
+          (initialEnsuredChatId ? c.id === initialEnsuredChatId : false)
+      ) ?? null
     : null;
   const deepLinkedArchived =
-    initialChatWith && !deepLinkedActive
-      ? initialArchivedChats.find((c) => c.partner.user_id === initialChatWith) ?? null
+    activeChatWith && !deepLinkedActive
+      ? initialArchivedChats.find((c) => c.partner.user_id === activeChatWith) ?? null
       : null;
 
   const [activeChats, setActiveChats] = useState<ChatThread[]>(initialActiveChats);
@@ -73,23 +84,28 @@ export function MessagesView({
   const [search, setSearch] = useState('');
   const [selectedChatId, setSelectedChatId] = useState<string | null>(
     deepLinkedActive?.id ??
+      initialEnsuredChatId ??
       deepLinkedArchived?.id ??
       initialActiveChats[0]?.id ??
       initialArchivedChats[0]?.id ??
       null
   );
   const [mobileShowThread, setMobileShowThread] = useState(
-    Boolean(deepLinkedActive || deepLinkedArchived) ||
+    Boolean(deepLinkedActive || deepLinkedArchived || initialEnsuredChatId) ||
       (initialActiveChats.length === 1 && profile.role === 'student')
   );
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [resolvingDeepLink, setResolvingDeepLink] = useState(false);
+  const [deepLinkError, setDeepLinkError] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [partnerTyping, setPartnerTyping] = useState(false);
   const [showProfileDrawer, setShowProfileDrawer] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHandledDeepLinkRef = useRef<string | null>(null);
   const supabase = useMemo(() => createClient(), []);
 
   const allChats = useMemo(
@@ -114,20 +130,118 @@ export function MessagesView({
     );
   }, [tab, activeChats, archivedChats, search]);
 
-  const refreshThreads = useCallback(async () => {
-    try {
-      const res = await fetch('/api/portal/chats', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        activeChats?: ChatThread[];
-        archivedChats?: ChatThread[];
-      };
-      if (data.activeChats) setActiveChats(data.activeChats);
-      if (data.archivedChats) setArchivedChats(data.archivedChats);
-    } catch {
-      // Ignore transient polling errors
+  const refreshThreads = useCallback(
+    async (chatWithParam?: string | null) => {
+      try {
+        const targetParam = chatWithParam ?? activeChatWith;
+        const url = targetParam
+          ? `/api/portal/chats?chatWith=${encodeURIComponent(targetParam)}`
+          : '/api/portal/chats';
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          activeChats?: ChatThread[];
+          archivedChats?: ChatThread[];
+          ensuredChatId?: string | null;
+          deepLinkError?: string | null;
+        };
+        if (data.activeChats) setActiveChats(data.activeChats);
+        if (data.archivedChats) setArchivedChats(data.archivedChats);
+        return data;
+      } catch {
+        return null;
+      }
+    },
+    [activeChatWith]
+  );
+
+  // Resolve ?chatWith=<userId> whenever URL search param changes or navigates client-side
+  useEffect(() => {
+    if (!activeChatWith) {
+      lastHandledDeepLinkRef.current = null;
+      setDeepLinkError(null);
+      return;
     }
-  }, []);
+
+    const activeMatch = activeChats.find(
+      (c) => c.partner.user_id === activeChatWith
+    );
+    if (activeMatch) {
+      setTab('active');
+      setSelectedChatId(activeMatch.id);
+      setMobileShowThread(true);
+      setDeepLinkError(null);
+      if (lastHandledDeepLinkRef.current !== activeChatWith) {
+        lastHandledDeepLinkRef.current = activeChatWith;
+        setTimeout(() => composerInputRef.current?.focus(), 60);
+      }
+      return;
+    }
+
+    const archivedMatch = archivedChats.find(
+      (c) => c.partner.user_id === activeChatWith
+    );
+    if (archivedMatch && lastHandledDeepLinkRef.current === activeChatWith) {
+      setTab('archived');
+      setSelectedChatId(archivedMatch.id);
+      setMobileShowThread(true);
+      return;
+    }
+
+    if (lastHandledDeepLinkRef.current === activeChatWith) {
+      return;
+    }
+
+    let cancelled = false;
+    lastHandledDeepLinkRef.current = activeChatWith;
+    setResolvingDeepLink(true);
+    setDeepLinkError(null);
+    setMobileShowThread(true);
+
+    refreshThreads(activeChatWith)
+      .then((data) => {
+        if (cancelled || !data) return;
+        const nextActive = data.activeChats ?? [];
+        const nextArchived = data.archivedChats ?? [];
+        const resolvedActive =
+          (data.ensuredChatId
+            ? nextActive.find((c) => c.id === data.ensuredChatId)
+            : null) ??
+          nextActive.find((c) => c.partner.user_id === activeChatWith) ??
+          null;
+
+        if (resolvedActive) {
+          setTab('active');
+          setSelectedChatId(resolvedActive.id);
+          setMobileShowThread(true);
+          setDeepLinkError(null);
+          setTimeout(() => composerInputRef.current?.focus(), 60);
+          return;
+        }
+
+        const resolvedArchived =
+          nextArchived.find((c) => c.partner.user_id === activeChatWith) ?? null;
+        if (resolvedArchived) {
+          setTab('archived');
+          setSelectedChatId(resolvedArchived.id);
+          setMobileShowThread(true);
+          setDeepLinkError(null);
+          return;
+        }
+
+        setDeepLinkError(
+          data.deepLinkError ||
+            'Direct conversation could not be opened because this recipient is outside your departmental advising scope.'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setResolvingDeepLink(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChatWith, activeChats, archivedChats, refreshThreads]);
 
   const markChatRead = useCallback(async (chatId: string) => {
     try {
@@ -241,7 +355,11 @@ export function MessagesView({
       const res = await fetch('/api/portal/chats', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chatId: selectedChat.id, body: text }),
+        body: JSON.stringify({
+          chatId: selectedChat.id,
+          recipientId: selectedChat.partner.user_id,
+          body: text,
+        }),
       });
       const payload = (await res.json()) as {
         error?: string;
@@ -266,7 +384,9 @@ export function MessagesView({
                   created_at: newMsg.created_at,
                   is_mine: true,
                 },
-                messages: [...c.messages, newMsg],
+                messages: c.messages.some((m) => m.id === newMsg.id)
+                  ? c.messages
+                  : [...c.messages, newMsg],
               }
         )
       );
@@ -280,6 +400,7 @@ export function MessagesView({
     setMobileShowThread(true);
     setShowProfileDrawer(false);
     setErrorText(null);
+    setDeepLinkError(null);
   }
 
   return (
@@ -293,9 +414,7 @@ export function MessagesView({
           <div className="dm-sidebar-top">
             <div className="dm-sidebar-title-row">
               <h1 className="dm-heading">Messages</h1>
-              <span className="badge-chip">
-                {activeChats.length} active
-              </span>
+              <span className="badge-chip">{activeChats.length} active</span>
             </div>
 
             <div className="dm-tabs" role="tablist" aria-label="Conversation status">
@@ -338,7 +457,19 @@ export function MessagesView({
           </div>
 
           <div className="dm-thread-list" role="list">
-            {visibleList.length === 0 ? (
+            {resolvingDeepLink && visibleList.length === 0 ? (
+              <div aria-label="Loading conversation list">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="dm-skeleton-item">
+                    <div className="skeleton-circle" style={{ width: 42, height: 42 }} />
+                    <div style={{ flex: 1, display: 'grid', gap: 6 }}>
+                      <div className="skeleton-bar" style={{ width: '58%', height: 14 }} />
+                      <div className="skeleton-bar" style={{ width: '82%', height: 12 }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : visibleList.length === 0 ? (
               <div className="dm-empty-list">
                 <Icon name={tab === 'active' ? 'message' : 'archive'} size={22} />
                 <p>
@@ -397,9 +528,47 @@ export function MessagesView({
           </div>
         </aside>
 
-        {/* Right pane: Social-Media Style DM Thread */}
+        {/* Right pane: Direct Message Thread */}
         <section className="dm-thread-pane" aria-label="Active conversation">
-          {!selectedChat ? (
+          {resolvingDeepLink &&
+          (!selectedChat ||
+            (activeChatWith && selectedChat.partner.user_id !== activeChatWith)) ? (
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+              <div className="dm-skeleton-thread-header">
+                <div className="skeleton-circle" style={{ width: 42, height: 42 }} />
+                <div style={{ flex: 1, display: 'grid', gap: 6 }}>
+                  <div className="skeleton-bar" style={{ width: 180, height: 16 }} />
+                  <div className="skeleton-bar" style={{ width: 240, height: 12 }} />
+                </div>
+              </div>
+              <div style={{ padding: 24, display: 'grid', gap: 16 }}>
+                <div className="skeleton-bar" style={{ width: '56%', height: 48 }} />
+                <div
+                  className="skeleton-bar"
+                  style={{ width: '48%', height: 44, justifySelf: 'end' }}
+                />
+                <div className="skeleton-bar" style={{ width: '62%', height: 48 }} />
+              </div>
+            </div>
+          ) : deepLinkError &&
+            (!selectedChat ||
+              (activeChatWith && selectedChat.partner.user_id !== activeChatWith)) ? (
+            <div className="dm-empty-thread">
+              <div className="notice error" role="alert" style={{ maxWidth: 460 }}>
+                <Icon name="alert" size={16} />
+                <span>{deepLinkError}</span>
+              </div>
+              {activeChats[0] ? (
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => openThread(activeChats[0])}
+                >
+                  <span>Return to {activeChats[0].partner.name}</span>
+                </button>
+              ) : null}
+            </div>
+          ) : !selectedChat ? (
             <div className="dm-empty-thread">
               <div className="dm-empty-icon">
                 <Icon name="message" size={28} />
@@ -456,7 +625,9 @@ export function MessagesView({
                 </div>
 
                 <div className="dm-header-actions">
-                  {profile.role !== 'student' && selectedChat.status === 'active' ? (
+                  {profile.role !== 'student' &&
+                  selectedChat.partner.role === 'student' &&
+                  selectedChat.status === 'active' ? (
                     <Link
                       href={`/dashboard?scheduleWith=${encodeURIComponent(
                         selectedChat.partner.user_id
@@ -503,7 +674,7 @@ export function MessagesView({
                     ) : null}
                     <div>
                       <span>Department</span>
-                      <strong>{selectedChat.partner.department || 'University-wide'}</strong>
+                      <strong>{selectedChat.partner.department || 'Faculty-wide'}</strong>
                     </div>
                     <div>
                       <span>Faculty</span>
@@ -550,7 +721,7 @@ export function MessagesView({
                     </span>
                     <p>
                       {selectedChat.status === 'active'
-                        ? 'Send a message to start your academic advising conversation.'
+                        ? 'Send a message to start your direct academic advising conversation.'
                         : 'No messages were exchanged in this archived thread.'}
                     </p>
                   </div>
@@ -639,6 +810,7 @@ export function MessagesView({
               {selectedChat.status === 'active' ? (
                 <form className="dm-composer" onSubmit={sendMessage}>
                   <input
+                    ref={composerInputRef}
                     type="text"
                     value={draft}
                     maxLength={10000}

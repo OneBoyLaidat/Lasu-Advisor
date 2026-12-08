@@ -8,7 +8,7 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
   const ctx = await getAuthenticatedPortalContext();
   if (!ctx.authenticated) {
     return NextResponse.json({ error: 'Unauthenticated' }, { status: 401 });
@@ -17,7 +17,9 @@ export async function GET() {
     return NextResponse.json({ error: 'Profile incomplete' }, { status: 409 });
   }
 
-  const threads = await getMessagesThreads(ctx);
+  const { searchParams } = new URL(request.url);
+  const chatWith = searchParams.get('chatWith')?.trim() || null;
+  const threads = await getMessagesThreads(ctx, chatWith);
 
   if (ctx.profile.role === 'student') {
     const activeAdvisorThread = threads.activeChats[0] ?? null;
@@ -105,7 +107,7 @@ export async function POST(request: Request) {
       kind: 'message',
       title: `Message from ${ctx.profile.full_name}`,
       body: body.slice(0, 140),
-      href: '/dashboard/messages',
+      href: `/dashboard/messages?chatWith=${encodeURIComponent(ctx.userId)}`,
       metadata: { chat_id: chatId, student_id: ctx.userId },
     });
 
@@ -170,6 +172,15 @@ export async function POST(request: Request) {
     .from('chats')
     .update({ updated_at: inserted.created_at })
     .eq('id', chat.id);
+
+  await writer.from('notifications').insert({
+    user_id: recipientId,
+    kind: 'message',
+    title: `Message from ${ctx.profile.full_name}`,
+    body: body.slice(0, 140),
+    href: `/dashboard/messages?chatWith=${encodeURIComponent(ctx.userId)}`,
+    metadata: { chat_id: chat.id, sender_id: ctx.userId },
+  });
 
   return NextResponse.json(
     {
