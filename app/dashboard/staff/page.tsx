@@ -22,6 +22,7 @@ export default async function StaffManagementPage() {
   const data = await getAdminStaffManagementData(ctx);
   return (
     <StaffManagementView
+      currentUserId={ctx.userId}
       initialStats={data.stats}
       initialStaff={data.staff}
       faculties={data.faculties}

@@ -6,6 +6,9 @@ import {
   parseDirectChatPartnerId,
   resolveDirectChatPermission,
   validateCohortAssignment,
+  validateInitialLevelCohortSlot,
+  validateSingleHolderRoleTransition,
+  type RoleHolderSummary,
 } from '../lib/scope';
 import { shouldSeedMissingRecord } from '../lib/portal/demo-seed';
 import {
@@ -314,4 +317,271 @@ test('getSupabaseConfig rejects placeholder URLs, hasSupabaseAuthCookie detects 
     'timed-out'
   );
   assert.equal(slowFallback, 'timed-out');
+});
+
+test('validateSingleHolderRoleTransition enforces 1 HOD per dept, 1 Dean per faculty, 1 Admin, fallback dept, and Already assigned alerts', () => {
+  const validDepts = new Set([DEPT_CSC, DEPT_DAS, DEPT_SWE]);
+  const staffRoster: RoleHolderSummary[] = [
+    {
+      id: 'admin-1',
+      full_name: 'Portal Admin',
+      staff_id: 'ADM-001',
+      role: 'admin',
+      department_id: null,
+      faculty_id: null,
+    },
+    {
+      id: 'dean-1',
+      full_name: 'Prof. Dean Computing',
+      staff_id: 'DEAN-001',
+      role: 'dean',
+      department_id: null,
+      faculty_id: FAC_1,
+      faculty_name: 'Computing',
+    },
+    {
+      id: 'hod-csc',
+      full_name: 'Dr. HOD CSC',
+      staff_id: 'HOD-CSC',
+      role: 'hod',
+      department_id: DEPT_CSC,
+      department_name: 'Computer Science',
+      faculty_id: FAC_1,
+    },
+    {
+      id: 'lec-csc',
+      full_name: 'Dr. Lecturer CSC',
+      staff_id: 'LEC-CSC',
+      role: 'lecturer',
+      department_id: DEPT_CSC,
+      department_name: 'Computer Science',
+      faculty_id: FAC_1,
+    },
+  ];
+
+  // 1. Unchanged placement triggers ALREADY_ASSIGNED (no silent no-op)
+  const unchanged = validateSingleHolderRoleTransition({
+    actorUserId: 'admin-1',
+    targetUserId: 'hod-csc',
+    targetCurrentRole: 'hod',
+    targetCurrentDepartmentId: DEPT_CSC,
+    targetCurrentFacultyId: FAC_1,
+    targetFullName: 'Dr. HOD CSC',
+    nextRole: 'hod',
+    nextDepartmentId: DEPT_CSC,
+    nextFacultyId: FAC_1,
+    existingStaff: staffRoster,
+    validDepartmentIds: validDepts,
+  });
+  assert.equal(unchanged.ok, false);
+  if (!unchanged.ok) {
+    assert.equal(unchanged.code, 'ALREADY_ASSIGNED');
+    assert.equal(unchanged.status, 409);
+  }
+
+  // 2. Self-Admin demotion blocked
+  const selfDemote = validateSingleHolderRoleTransition({
+    actorUserId: 'admin-1',
+    targetUserId: 'admin-1',
+    targetCurrentRole: 'admin',
+    targetCurrentDepartmentId: null,
+    targetCurrentFacultyId: null,
+    targetFullName: 'Portal Admin',
+    nextRole: 'lecturer',
+    nextDepartmentId: DEPT_CSC,
+    nextFacultyId: FAC_1,
+    existingStaff: staffRoster,
+    validDepartmentIds: validDepts,
+  });
+  assert.equal(selfDemote.ok, false);
+  if (!selfDemote.ok) {
+    assert.equal(selfDemote.code, 'SELF_ADMIN_LOCKED');
+    assert.equal(selfDemote.status, 400);
+  }
+
+  // 3. Promoting/creating another Admin blocked when signed-in Admin exists
+  const secondAdmin = validateSingleHolderRoleTransition({
+    actorUserId: 'admin-1',
+    targetUserId: 'lec-csc',
+    targetCurrentRole: 'lecturer',
+    targetCurrentDepartmentId: DEPT_CSC,
+    targetCurrentFacultyId: FAC_1,
+    targetFullName: 'Dr. Lecturer CSC',
+    nextRole: 'admin',
+    nextDepartmentId: null,
+    nextFacultyId: null,
+    existingStaff: staffRoster,
+    validDepartmentIds: validDepts,
+  });
+  assert.equal(secondAdmin.ok, false);
+  if (!secondAdmin.ok) {
+    assert.equal(secondAdmin.code, 'SELF_ADMIN_LOCKED');
+    assert.equal(secondAdmin.status, 409);
+  }
+
+  // 4. Occupied HOD in same department requires confirmation (without fallback dept)
+  const occupiedHod = validateSingleHolderRoleTransition({
+    actorUserId: 'admin-1',
+    targetUserId: 'lec-csc',
+    targetCurrentRole: 'lecturer',
+    targetCurrentDepartmentId: DEPT_CSC,
+    targetCurrentFacultyId: FAC_1,
+    nextRole: 'hod',
+    nextDepartmentId: DEPT_CSC,
+    nextFacultyId: FAC_1,
+    existingStaff: staffRoster,
+    confirmedReplace: false,
+    validDepartmentIds: validDepts,
+  });
+  assert.equal(occupiedHod.ok, false);
+  if (!occupiedHod.ok) {
+    assert.equal(occupiedHod.code, 'ROLE_OCCUPIED');
+    assert.equal(occupiedHod.status, 409);
+    assert.equal(occupiedHod.requiresFallbackDepartment, false);
+    assert.equal(occupiedHod.currentHolder?.id, 'hod-csc');
+  }
+
+  // HOD in a different vacant department (DAS) succeeds immediately
+  const vacantHod = validateSingleHolderRoleTransition({
+    actorUserId: 'admin-1',
+    targetUserId: 'lec-csc',
+    targetCurrentRole: 'lecturer',
+    targetCurrentDepartmentId: DEPT_CSC,
+    targetCurrentFacultyId: FAC_1,
+    nextRole: 'hod',
+    nextDepartmentId: DEPT_DAS,
+    nextFacultyId: FAC_1,
+    existingStaff: staffRoster,
+    confirmedReplace: false,
+    validDepartmentIds: validDepts,
+  });
+  assert.deepEqual(vacantHod, { ok: true, displacedHolder: null });
+
+  // Confirmed HOD replacement succeeds with displacedHolder returned
+  const confirmedHodSwap = validateSingleHolderRoleTransition({
+    actorUserId: 'admin-1',
+    targetUserId: 'lec-csc',
+    targetCurrentRole: 'lecturer',
+    targetCurrentDepartmentId: DEPT_CSC,
+    targetCurrentFacultyId: FAC_1,
+    nextRole: 'hod',
+    nextDepartmentId: DEPT_CSC,
+    nextFacultyId: FAC_1,
+    existingStaff: staffRoster,
+    confirmedReplace: true,
+    validDepartmentIds: validDepts,
+  });
+  assert.equal(confirmedHodSwap.ok, true);
+  if (confirmedHodSwap.ok) {
+    assert.equal(confirmedHodSwap.displacedHolder?.id, 'hod-csc');
+  }
+
+  // 5. Occupied Dean in same faculty requires confirmation + fallback department
+  const occupiedDean = validateSingleHolderRoleTransition({
+    actorUserId: 'admin-1',
+    targetUserId: 'lec-csc',
+    targetCurrentRole: 'lecturer',
+    targetCurrentDepartmentId: DEPT_CSC,
+    targetCurrentFacultyId: FAC_1,
+    nextRole: 'dean',
+    nextDepartmentId: null,
+    nextFacultyId: FAC_1,
+    existingStaff: staffRoster,
+    confirmedReplace: false,
+    validDepartmentIds: validDepts,
+  });
+  assert.equal(occupiedDean.ok, false);
+  if (!occupiedDean.ok) {
+    assert.equal(occupiedDean.code, 'ROLE_OCCUPIED');
+    assert.equal(occupiedDean.status, 409);
+    assert.equal(occupiedDean.requiresFallbackDepartment, true);
+    assert.equal(occupiedDean.currentHolder?.id, 'dean-1');
+  }
+
+  // Confirmed Dean swap missing fallback department is rejected (400)
+  const missingFallback = validateSingleHolderRoleTransition({
+    actorUserId: 'admin-1',
+    targetUserId: 'lec-csc',
+    targetCurrentRole: 'lecturer',
+    targetCurrentDepartmentId: DEPT_CSC,
+    targetCurrentFacultyId: FAC_1,
+    nextRole: 'dean',
+    nextDepartmentId: null,
+    nextFacultyId: FAC_1,
+    existingStaff: staffRoster,
+    confirmedReplace: true,
+    fallbackDepartmentId: null,
+    validDepartmentIds: validDepts,
+  });
+  assert.equal(missingFallback.ok, false);
+  if (!missingFallback.ok) {
+    assert.equal(missingFallback.status, 400);
+    assert.equal(missingFallback.requiresFallbackDepartment, true);
+  }
+
+  // Confirmed Dean swap with valid fallback department succeeds
+  const validDeanSwap = validateSingleHolderRoleTransition({
+    actorUserId: 'admin-1',
+    targetUserId: 'lec-csc',
+    targetCurrentRole: 'lecturer',
+    targetCurrentDepartmentId: DEPT_CSC,
+    targetCurrentFacultyId: FAC_1,
+    nextRole: 'dean',
+    nextDepartmentId: null,
+    nextFacultyId: FAC_1,
+    existingStaff: staffRoster,
+    confirmedReplace: true,
+    fallbackDepartmentId: DEPT_DAS,
+    validDepartmentIds: validDepts,
+  });
+  assert.equal(validDeanSwap.ok, true);
+  if (validDeanSwap.ok) {
+    assert.equal(validDeanSwap.displacedHolder?.id, 'dean-1');
+  }
+});
+
+test('validateInitialLevelCohortSlot blocks already-assigned classes with 409 LEVEL_OCCUPIED and allows open slots', () => {
+  const classes = [
+    {
+      department_id: DEPT_CSC,
+      level: 100,
+      assigned_advisor_id: 'lec-100',
+      assigned_advisor_name: 'Dr. Adaeze',
+    },
+    {
+      department_id: DEPT_CSC,
+      level: 200,
+      assigned_advisor_id: null,
+      assigned_advisor_name: null,
+    },
+  ];
+
+  const occupied = validateInitialLevelCohortSlot({
+    departmentId: DEPT_CSC,
+    departmentName: 'Computer Science',
+    level: 100,
+    existingClasses: classes,
+  });
+  assert.equal(occupied.ok, false);
+  if (!occupied.ok) {
+    assert.equal(occupied.code, 'LEVEL_OCCUPIED');
+    assert.equal(occupied.status, 409);
+    assert.equal(occupied.title, 'Already assigned');
+  }
+
+  const openSlot = validateInitialLevelCohortSlot({
+    departmentId: DEPT_CSC,
+    departmentName: 'Computer Science',
+    level: 200,
+    existingClasses: classes,
+  });
+  assert.deepEqual(openSlot, { ok: true });
+
+  const unassignedSkip = validateInitialLevelCohortSlot({
+    departmentId: DEPT_CSC,
+    departmentName: 'Computer Science',
+    level: null,
+    existingClasses: classes,
+  });
+  assert.deepEqual(unassignedSkip, { ok: true });
 });

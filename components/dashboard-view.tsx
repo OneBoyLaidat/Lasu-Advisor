@@ -207,6 +207,7 @@ export function DashboardView({
   scopedDepartments?: ScopedDepartmentOption[];
   recentScans?: ResultScanLog[];
   adminData?: {
+    currentUserId?: string;
     stats: AdminStatsSummary;
     staff: StaffMemberRecord[];
     faculties: FacultyOption[];
@@ -611,6 +612,7 @@ export function DashboardView({
         <>
           <AdminConsole
             mode="dashboard"
+            currentUserId={adminData.currentUserId}
             initialStats={adminData.stats}
             initialStaff={adminData.staff}
             initialFaculties={adminData.faculties}

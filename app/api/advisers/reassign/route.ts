@@ -177,6 +177,7 @@ export async function POST(request: Request) {
     newAdvisorStaffId?: string;
     lecturerId?: string;
     reason?: string;
+    confirmedReplace?: boolean;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -262,21 +263,55 @@ export async function POST(request: Request) {
 
   if (!guardCheck.ok) {
     return NextResponse.json(
-      { error: guardCheck.error },
+      {
+        error: guardCheck.error,
+        code: guardCheck.status === 409 ? 'ALREADY_ASSIGNED' : 'VALIDATION_ERROR',
+        title: guardCheck.status === 409 ? 'Already assigned' : 'Assignment blocked',
+      },
       { status: guardCheck.status }
     );
   }
 
   if (guardCheck.idempotentNoOp) {
-    const cohortData = await getHodCohortManagementData(ctx);
-    return NextResponse.json({
-      ok: true,
-      alreadyAssigned: true,
-      level: levelNum,
-      reassignedCount: 0,
-      newAdvisorName: newAdvisor.full_name,
-      ...cohortData,
-    });
+    return NextResponse.json(
+      {
+        error: `${newAdvisor.full_name} is already assigned to ${levelNum} Level in this department.`,
+        code: 'ALREADY_ASSIGNED',
+        title: 'Already assigned',
+      },
+      { status: 409 }
+    );
+  }
+
+  // Check if this (department_id, level) already has another active level advisor
+  const { data: currentCohortAssign } = await writer
+    .from('adviser_assignments')
+    .select('lecturer_id')
+    .eq('department_id', ctx.departmentId)
+    .eq('level', levelNum)
+    .is('ends_at', null)
+    .neq('lecturer_id', newAdvisor.id)
+    .limit(1)
+    .maybeSingle();
+
+  if (currentCohortAssign?.lecturer_id && !body.confirmedReplace) {
+    const { data: currentAdvisorProfile } = await writer
+      .from('profiles')
+      .select('id, full_name, staff_id, email, role, department_id, faculty_id')
+      .eq('id', currentCohortAssign.lecturer_id)
+      .maybeSingle();
+
+    return NextResponse.json(
+      {
+        error: `${
+          currentAdvisorProfile?.full_name || 'Another lecturer'
+        } is already assigned to ${levelNum} Level. Continuing will unassign them (returning them to Unassigned Lecturer) and assign ${newAdvisor.full_name} instead.`,
+        code: 'ROLE_OCCUPIED',
+        title: `${levelNum} Level advisor already assigned`,
+        currentHolder: currentAdvisorProfile ?? undefined,
+      },
+      { status: 409 }
+    );
   }
 
   const now = new Date().toISOString();

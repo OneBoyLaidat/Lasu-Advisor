@@ -11,12 +11,14 @@ import { AdminConsole } from './admin-console';
 import { Icon } from './icons';
 
 export function StaffManagementView({
+  currentUserId,
   initialStats,
   initialStaff,
   faculties,
   departments,
   classes,
 }: {
+  currentUserId?: string;
   initialStats: AdminStatsSummary;
   initialStaff: StaffMemberRecord[];
   faculties: FacultyOption[];
@@ -42,6 +44,7 @@ export function StaffManagementView({
 
       <AdminConsole
         mode="staff_page"
+        currentUserId={currentUserId}
         initialStats={initialStats}
         initialStaff={initialStaff}
         initialFaculties={faculties}

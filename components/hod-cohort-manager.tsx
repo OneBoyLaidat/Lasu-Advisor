@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { RoleHolderSummary } from '@/lib/scope';
 import type {
   CohortAdvisorOption,
   CohortLevelRow,
@@ -15,6 +16,26 @@ import {
   type CoverageModalTab,
 } from './assignment-coverage-modal';
 import { Icon } from './icons';
+import {
+  RoleReassignConfirmModal,
+  ValidationAlertModal,
+} from './role-action-modals';
+
+type ValidationAlertState = {
+  open: boolean;
+  title: string;
+  message: string;
+  detail?: string | null;
+  tone?: 'warning' | 'danger' | 'info';
+};
+
+type PendingCohortReplace = {
+  targetLevel: number;
+  currentHolderName: string;
+  currentHolderStaffId: string | null;
+  newAdvisorName: string;
+  newAdvisorStaffId: string;
+};
 
 export function HodCohortManager({
   departmentName,
@@ -67,6 +88,14 @@ export function HodCohortManager({
     level: number;
     advisorName: string | null;
   } | null>(null);
+  const [pendingCohortReplace, setPendingCohortReplace] =
+    useState<PendingCohortReplace | null>(null);
+  const [validationAlert, setValidationAlert] = useState<ValidationAlertState>({
+    open: false,
+    title: '',
+    message: '',
+    tone: 'warning',
+  });
 
   const formRef = useRef<HTMLFormElement | null>(null);
 
@@ -196,11 +225,144 @@ export function HodCohortManager({
 
   const activeCohort = cappedLevels.find((l) => l.level === selectedLevel);
 
-  async function assignLecturerToCohort(targetLevel: number, staffId: string) {
-    if (!staffId || busy) return;
-    setBusy(true);
-    setStatus(null);
+  function showAlert(
+    title: string,
+    message: string,
+    detail?: string | null,
+    tone: 'warning' | 'danger' | 'info' = 'warning'
+  ) {
+    setValidationAlert({ open: true, title, message, detail, tone });
+  }
 
+  async function assignLecturerToCohort(
+    targetLevel: number,
+    staffId: string,
+    confirmedReplace = false
+  ) {
+    if (busy) return;
+
+    const normalizedStaffId = staffId.trim();
+    if (availableLecturers.length === 0 || !normalizedStaffId) {
+      showAlert(
+        'Already assigned',
+        `All lecturers in ${departmentName || 'your department'} are already assigned to 100L–400L cohorts.`,
+        'Unassign an active level advisor first to make a lecturer available for assignment.',
+        'warning'
+      );
+      return;
+    }
+
+    const chosenAdvisor = advisors.find((a) => a.staff_id === normalizedStaffId);
+    if (!chosenAdvisor) {
+      showAlert(
+        'Lecturer unavailable',
+        'Select an unassigned departmental lecturer before assigning this level cohort.'
+      );
+      return;
+    }
+
+    const chosenActiveLevel = chosenAdvisor.assigned_levels.find((lvl) => lvl <= 400);
+    if (chosenActiveLevel === targetLevel) {
+      showAlert(
+        'Already assigned',
+        `${chosenAdvisor.full_name} (${chosenAdvisor.staff_id}) is already assigned to ${targetLevel} Level.`
+      );
+      return;
+    }
+
+    if (chosenActiveLevel !== undefined) {
+      showAlert(
+        'Already assigned',
+        `${chosenAdvisor.full_name} is already assigned to ${chosenActiveLevel} Level.`,
+        'Each lecturer can advise only one cohort level at a time. Unassign their current cohort first.'
+      );
+      return;
+    }
+
+    const targetCohort = cappedLevels.find((l) => l.level === targetLevel);
+    if (
+      targetCohort?.current_advisor_id &&
+      targetCohort.current_advisor_staff_id !== normalizedStaffId &&
+      !confirmedReplace
+    ) {
+      setPendingCohortReplace({
+        targetLevel,
+        currentHolderName: targetCohort.current_advisor_name || 'Current Level Advisor',
+        currentHolderStaffId: targetCohort.current_advisor_staff_id,
+        newAdvisorName: chosenAdvisor.full_name,
+        newAdvisorStaffId: chosenAdvisor.staff_id,
+      });
+      return;
+    }
+
+    // Optimistic snapshot & instant state update
+    const snapshot = {
+      levels,
+      advisors,
+      lecturerPerformance,
+    };
+    const prevAdvisorId = targetCohort?.current_advisor_id ?? null;
+    const cohortStudentCount = targetCohort?.student_count ?? 0;
+
+    setPendingCohortReplace(null);
+    setShowLecturerPicker(false);
+    setStatus({
+      type: 'success',
+      text: `${chosenAdvisor.full_name} assigned to ${targetLevel} Level (${cohortStudentCount} student(s)).`,
+    });
+
+    setLevels((prev) =>
+      prev.map((row) =>
+        row.level === targetLevel
+          ? {
+              ...row,
+              current_advisor_id: chosenAdvisor.id,
+              current_advisor_name: chosenAdvisor.full_name,
+              current_advisor_staff_id: chosenAdvisor.staff_id,
+            }
+          : row
+      )
+    );
+    setAdvisors((prev) =>
+      prev.map((a) => {
+        if (a.id === chosenAdvisor.id) {
+          return {
+            ...a,
+            assigned_levels: [targetLevel],
+            assigned_students: cohortStudentCount,
+          };
+        }
+        if (prevAdvisorId && a.id === prevAdvisorId) {
+          return {
+            ...a,
+            assigned_levels: a.assigned_levels.filter((lvl) => lvl !== targetLevel),
+            assigned_students: 0,
+          };
+        }
+        return a;
+      })
+    );
+    setLecturerPerformance((prev) =>
+      prev.map((row) => {
+        if (row.id === chosenAdvisor.id) {
+          return {
+            ...row,
+            assigned_levels: [targetLevel],
+            student_count: cohortStudentCount,
+          };
+        }
+        if (prevAdvisorId && row.id === prevAdvisorId) {
+          return {
+            ...row,
+            assigned_levels: row.assigned_levels.filter((lvl) => lvl !== targetLevel),
+            student_count: 0,
+          };
+        }
+        return row;
+      })
+    );
+
+    setBusy(true);
     try {
       const res = await fetch('/api/advisers/reassign', {
         method: 'POST',
@@ -208,12 +370,16 @@ export function HodCohortManager({
         body: JSON.stringify({
           action: 'assign',
           level: targetLevel,
-          newAdvisorStaffId: staffId,
+          newAdvisorStaffId: normalizedStaffId,
           reason: reason.trim() || undefined,
+          confirmedReplace,
         }),
       });
       const data = (await res.json()) as {
         error?: string;
+        code?: string;
+        title?: string;
+        currentHolder?: RoleHolderSummary;
         reassignedCount?: number;
         newAdvisorName?: string;
         levels?: CohortLevelRow[];
@@ -222,24 +388,50 @@ export function HodCohortManager({
       };
 
       if (!res.ok) {
-        setStatus({
-          type: 'error',
-          text: data.error || 'Unable to assign cohort level advisor.',
-        });
+        setLevels(snapshot.levels);
+        setAdvisors(snapshot.advisors);
+        setLecturerPerformance(snapshot.lecturerPerformance);
+        setStatus(null);
+
+        if (res.status === 409 && data.code === 'ROLE_OCCUPIED' && data.currentHolder) {
+          setPendingCohortReplace({
+            targetLevel,
+            currentHolderName: data.currentHolder.full_name,
+            currentHolderStaffId: data.currentHolder.staff_id,
+            newAdvisorName: chosenAdvisor.full_name,
+            newAdvisorStaffId: chosenAdvisor.staff_id,
+          });
+          return;
+        }
+
+        showAlert(
+          data.title || (res.status === 409 ? 'Already assigned' : 'Assignment blocked'),
+          data.error || 'Unable to assign cohort level advisor.'
+        );
         return;
       }
 
       applyCohortPayload(data);
       setReason('');
-      setShowLecturerPicker(false);
       setStatus({
         type: 'success',
-        text: `${data.newAdvisorName} is now assigned to the entire ${targetLevel} Level cohort (${
-          data.reassignedCount ?? 0
+        text: `${data.newAdvisorName || chosenAdvisor.full_name} is now assigned to the entire ${targetLevel} Level cohort (${
+          data.reassignedCount ?? cohortStudentCount
         } student(s) linked and notified).`,
       });
       onCohortUpdated?.();
       router.refresh();
+    } catch {
+      setLevels(snapshot.levels);
+      setAdvisors(snapshot.advisors);
+      setLecturerPerformance(snapshot.lecturerPerformance);
+      setStatus(null);
+      showAlert(
+        'Network error',
+        'Could not save the cohort assignment. Changes have been rolled back.',
+        null,
+        'danger'
+      );
     } finally {
       setBusy(false);
     }
@@ -247,7 +439,7 @@ export function HodCohortManager({
 
   async function handleAssignCohort(e: React.FormEvent) {
     e.preventDefault();
-    await assignLecturerToCohort(selectedLevel, newAdvisorStaffId);
+    await assignLecturerToCohort(selectedLevel, newAdvisorStaffId, false);
   }
 
   function requestUnassign(targetLevel: number, advisorName: string | null) {
@@ -257,9 +449,63 @@ export function HodCohortManager({
 
   async function executeUnassign(targetLevel: number) {
     if (busy) return;
-    setBusy(true);
-    setStatus(null);
 
+    const targetCohort = cappedLevels.find((l) => l.level === targetLevel);
+    const prevAdvisorId = targetCohort?.current_advisor_id ?? null;
+    const prevAdvisorName = targetCohort?.current_advisor_name ?? null;
+    const snapshot = {
+      levels,
+      advisors,
+      lecturerPerformance,
+    };
+
+    setPendingUnassign(null);
+    setStatus({
+      type: 'success',
+      text: prevAdvisorName
+        ? `${prevAdvisorName} unassigned from ${targetLevel} Level.`
+        : `${targetLevel} Level cohort unassigned.`,
+    });
+
+    // Optimistic update
+    setLevels((prev) =>
+      prev.map((row) =>
+        row.level === targetLevel
+          ? {
+              ...row,
+              current_advisor_id: null,
+              current_advisor_name: null,
+              current_advisor_staff_id: null,
+            }
+          : row
+      )
+    );
+    if (prevAdvisorId) {
+      setAdvisors((prev) =>
+        prev.map((a) =>
+          a.id === prevAdvisorId
+            ? {
+                ...a,
+                assigned_levels: a.assigned_levels.filter((lvl) => lvl !== targetLevel),
+                assigned_students: 0,
+              }
+            : a
+        )
+      );
+      setLecturerPerformance((prev) =>
+        prev.map((row) =>
+          row.id === prevAdvisorId
+            ? {
+                ...row,
+                assigned_levels: row.assigned_levels.filter((lvl) => lvl !== targetLevel),
+                student_count: 0,
+              }
+            : row
+        )
+      );
+    }
+
+    setBusy(true);
     try {
       const res = await fetch('/api/advisers/reassign', {
         method: 'POST',
@@ -280,16 +526,21 @@ export function HodCohortManager({
       };
 
       if (!res.ok) {
-        setStatus({
-          type: 'error',
-          text: data.error || 'Unable to unassign cohort level advisor.',
-        });
+        setLevels(snapshot.levels);
+        setAdvisors(snapshot.advisors);
+        setLecturerPerformance(snapshot.lecturerPerformance);
+        setStatus(null);
+        showAlert(
+          'Could not unassign cohort',
+          data.error || 'Unable to unassign cohort level advisor.',
+          'Previous assignment has been restored.',
+          'danger'
+        );
         return;
       }
 
       applyCohortPayload(data);
       setReason('');
-      setPendingUnassign(null);
       setStatus({
         type: 'success',
         text: data.previousAdvisorName
@@ -300,6 +551,17 @@ export function HodCohortManager({
       });
       onCohortUpdated?.();
       router.refresh();
+    } catch {
+      setLevels(snapshot.levels);
+      setAdvisors(snapshot.advisors);
+      setLecturerPerformance(snapshot.lecturerPerformance);
+      setStatus(null);
+      showAlert(
+        'Network error',
+        'Could not unassign the cohort advisor. Previous assignment has been restored.',
+        null,
+        'danger'
+      );
     } finally {
       setBusy(false);
     }
@@ -350,7 +612,7 @@ export function HodCohortManager({
                 }}
               >
                 <span className="coverage-pill-label">Assigned Levels</span>
-                <strong className="mono">{assignedLevelsCount}</strong>
+                <strong className="mono tabular-nums">{assignedLevelsCount}</strong>
                 <span className="coverage-pill-note">Inspect cohorts</span>
               </button>
 
@@ -365,7 +627,7 @@ export function HodCohortManager({
                 }}
               >
                 <span className="coverage-pill-label">Unassigned Levels</span>
-                <strong className="mono">{unassignedLevelsCount}</strong>
+                <strong className="mono tabular-nums">{unassignedLevelsCount}</strong>
                 <span className="coverage-pill-note">Inspect unassigned levels</span>
               </button>
 
@@ -380,12 +642,12 @@ export function HodCohortManager({
                 }}
               >
                 <span className="coverage-pill-label">Available Lecturers</span>
-                <strong className="mono">{unassignedLecturersCount}</strong>
+                <strong className="mono tabular-nums">{unassignedLecturersCount}</strong>
                 <span className="coverage-pill-note">Inspect unassigned lecturers</span>
               </button>
             </div>
 
-            <div className="results-table-wrap" style={{ marginBottom: 18 }}>
+            <div className="results-table-wrap" style={{ marginBottom: 20 }}>
               <table className="results-table dash-compact-table">
                 <thead>
                   <tr>
@@ -400,19 +662,22 @@ export function HodCohortManager({
                   {cappedLevels.map((row) => (
                     <tr key={row.level}>
                       <td>
-                        <strong>{row.level} Level</strong>
+                        <strong className="tabular-nums">{row.level} Level</strong>
                       </td>
-                      <td className="mono">
+                      <td className="mono tabular-nums">
                         {row.admission_sessions.length > 0
                           ? row.admission_sessions.join(', ')
                           : '—'}
                       </td>
-                      <td className="mono num-col">{row.student_count}</td>
+                      <td className="mono num-col tabular-nums">{row.student_count}</td>
                       <td>
                         {row.current_advisor_name ? (
                           <span>
                             <strong>{row.current_advisor_name}</strong>{' '}
-                            <span className="mono" style={{ color: 'var(--muted)' }}>
+                            <span
+                              className="mono tabular-nums"
+                              style={{ color: 'var(--muted)' }}
+                            >
                               ({row.current_advisor_staff_id})
                             </span>
                           </span>
@@ -461,57 +726,64 @@ export function HodCohortManager({
               </table>
             </div>
 
-            <form ref={formRef} className="message-form" onSubmit={handleAssignCohort}>
-              <div className="form-grid-2">
-                <div className="field">
-                  <label htmlFor="hod-cohort-level">Level cohort (100L–400L)</label>
-                  <select
-                    id="hod-cohort-level"
-                    value={selectedLevel}
-                    onChange={(e) => {
-                      setSelectedLevel(Number.parseInt(e.target.value, 10));
-                      setShowLecturerPicker(true);
-                    }}
-                  >
-                    {cappedLevels.map((row) => (
-                      <option key={row.level} value={row.level}>
-                        {row.level} Level · {row.student_count} student
-                        {row.student_count === 1 ? '' : 's'}
-                        {row.current_advisor_name
-                          ? ` (Current: ${row.current_advisor_name})`
-                          : ' (Unassigned)'}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <div className="field-header">
-                    <label htmlFor="hod-cohort-advisor">
-                      Assign unassigned lecturer
-                    </label>
-                    <span className="field-hint">
-                      Lecturers only · max 1 cohort each
-                    </span>
-                  </div>
-                  <select
-                    id="hod-cohort-advisor"
-                    value={newAdvisorStaffId}
-                    onChange={(e) => setNewAdvisorStaffId(e.target.value)}
-                    disabled={availableLecturers.length === 0}
-                  >
-                    {availableLecturers.length === 0 ? (
-                      <option value="">
-                        No unassigned lecturers available — unassign a cohort first
-                      </option>
-                    ) : (
-                      availableLecturers.map((a) => (
-                        <option key={a.staff_id} value={a.staff_id}>
-                          {a.full_name} ({a.staff_id}) · Unassigned lecturer
+            <form
+              ref={formRef}
+              className="message-form form-group-stack"
+              onSubmit={handleAssignCohort}
+            >
+              <div className="form-group-block">
+                <p className="form-group-title">Target cohort &amp; lecturer</p>
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="hod-cohort-level">Level cohort (100L–400L)</label>
+                    <select
+                      id="hod-cohort-level"
+                      value={selectedLevel}
+                      onChange={(e) => {
+                        setSelectedLevel(Number.parseInt(e.target.value, 10));
+                        setShowLecturerPicker(true);
+                      }}
+                    >
+                      {cappedLevels.map((row) => (
+                        <option key={row.level} value={row.level}>
+                          {row.level} Level · {row.student_count} student
+                          {row.student_count === 1 ? '' : 's'}
+                          {row.current_advisor_name
+                            ? ` (Current: ${row.current_advisor_name})`
+                            : ' (Unassigned)'}
                         </option>
-                      ))
-                    )}
-                  </select>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <div className="field-header">
+                      <label htmlFor="hod-cohort-advisor">
+                        Assign unassigned lecturer
+                      </label>
+                      <span className="field-hint">
+                        Lecturers only · max 1 cohort each
+                      </span>
+                    </div>
+                    <select
+                      id="hod-cohort-advisor"
+                      value={newAdvisorStaffId}
+                      onChange={(e) => setNewAdvisorStaffId(e.target.value)}
+                      disabled={availableLecturers.length === 0}
+                    >
+                      {availableLecturers.length === 0 ? (
+                        <option value="">
+                          No unassigned lecturers available — unassign a cohort first
+                        </option>
+                      ) : (
+                        availableLecturers.map((a) => (
+                          <option key={a.staff_id} value={a.staff_id}>
+                            {a.full_name} ({a.staff_id}) · Unassigned lecturer
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
                 </div>
               </div>
 
@@ -541,13 +813,26 @@ export function HodCohortManager({
                   </div>
 
                   {availableLecturers.length === 0 ? (
-                    <div className="empty-state" style={{ padding: '14px 16px' }}>
+                    <div className="empty-state" style={{ padding: '18px 16px' }}>
                       <Icon name="alert" size={18} />
-                      <span>
-                        All lecturers in {departmentName || 'your department'} are
-                        currently assigned to a level. Unassign an existing cohort first
-                        to free a lecturer.
-                      </span>
+                      <p className="empty-state-title">
+                        All departmental lecturers are already assigned
+                      </p>
+                      <p className="empty-state-copy">
+                        Unassigned lecturers in {departmentName || 'this department'}{' '}
+                        appear here automatically once they are freed from an active
+                        100L–400L cohort.
+                      </p>
+                      <button
+                        type="button"
+                        className="secondary-button empty-state-action"
+                        onClick={() => {
+                          setCoverageTab('assigned_levels');
+                          setCoverageOpen(true);
+                        }}
+                      >
+                        Inspect assigned levels
+                      </button>
                     </div>
                   ) : (
                     <div className="hod-lecturer-picker-grid">
@@ -562,7 +847,7 @@ export function HodCohortManager({
                           >
                             <div className="hod-lecturer-picker-meta">
                               <strong>{lec.full_name}</strong>
-                              <span className="mono">
+                              <span className="mono tabular-nums">
                                 {lec.staff_id}
                                 {lec.email ? ` · ${lec.email}` : ''}
                               </span>
@@ -583,7 +868,11 @@ export function HodCohortManager({
                                 disabled={busy}
                                 onClick={() => {
                                   setNewAdvisorStaffId(lec.staff_id);
-                                  assignLecturerToCohort(selectedLevel, lec.staff_id);
+                                  assignLecturerToCohort(
+                                    selectedLevel,
+                                    lec.staff_id,
+                                    false
+                                  );
                                 }}
                               >
                                 Assign to {selectedLevel}L
@@ -597,46 +886,47 @@ export function HodCohortManager({
                 </div>
               ) : null}
 
-              <div className="field">
-                <label htmlFor="hod-cohort-reason">Assignment note (optional)</label>
-                <input
-                  id="hod-cohort-reason"
-                  type="text"
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder="e.g. 2026/2027 Departmental Level Advisor allocation"
-                />
-              </div>
+              <div className="form-group-block">
+                <p className="form-group-title">Audit note &amp; confirmation</p>
+                <div className="field">
+                  <label htmlFor="hod-cohort-reason">Assignment note (optional)</label>
+                  <input
+                    id="hod-cohort-reason"
+                    type="text"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="e.g. 2026/2027 Departmental Level Advisor allocation"
+                  />
+                </div>
 
-              <div className="card-actions">
-                <button
-                  type="submit"
-                  className="primary-button"
-                  disabled={
-                    busy || availableLecturers.length === 0 || !newAdvisorStaffId
-                  }
-                >
-                  <Icon name="refresh" size={15} />
-                  <span>
-                    {busy
-                      ? 'Applying cohort assignment…'
-                      : activeCohort?.current_advisor_name
-                        ? `Reassign ${selectedLevel} Level cohort`
-                        : `Assign ${selectedLevel} Level cohort`}
-                  </span>
-                </button>
-                {activeCohort?.current_advisor_name ? (
+                <div className="card-actions">
                   <button
-                    type="button"
-                    className="secondary-button"
+                    type="submit"
+                    className="primary-button"
                     disabled={busy}
-                    onClick={() =>
-                      requestUnassign(selectedLevel, activeCohort.current_advisor_name)
-                    }
                   >
-                    <span>Unassign {selectedLevel}L</span>
+                    <Icon name="refresh" size={15} />
+                    <span>
+                      {busy
+                        ? 'Applying cohort assignment…'
+                        : activeCohort?.current_advisor_name
+                          ? `Reassign ${selectedLevel} Level cohort`
+                          : `Assign ${selectedLevel} Level cohort`}
+                    </span>
                   </button>
-                ) : null}
+                  {activeCohort?.current_advisor_name ? (
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={busy}
+                      onClick={() =>
+                        requestUnassign(selectedLevel, activeCohort.current_advisor_name)
+                      }
+                    >
+                      <span>Unassign {selectedLevel}L</span>
+                    </button>
+                  ) : null}
+                </div>
               </div>
             </form>
 
@@ -665,7 +955,7 @@ export function HodCohortManager({
                       one-click unassign, and direct messaging access.
                     </p>
                   </div>
-                  <span className="badge-chip mono">
+                  <span className="badge-chip mono tabular-nums">
                     {lecturerPerformance.length} lecturer(s)
                   </span>
                 </div>
@@ -692,8 +982,8 @@ export function HodCohortManager({
                             <td>
                               <strong>{lec.full_name}</strong>
                             </td>
-                            <td className="mono">{lec.staff_id}</td>
-                            <td className="mono">
+                            <td className="mono tabular-nums">{lec.staff_id}</td>
+                            <td className="mono tabular-nums">
                               {activeLvl !== undefined ? (
                                 <span className="status-pill is-passed">
                                   {activeLvl}L Assigned
@@ -704,8 +994,10 @@ export function HodCohortManager({
                                 </span>
                               )}
                             </td>
-                            <td className="mono num-col">{lec.student_count}</td>
-                            <td className="mono num-col">
+                            <td className="mono num-col tabular-nums">
+                              {lec.student_count}
+                            </td>
+                            <td className="mono num-col tabular-nums">
                               {lec.pass_rate !== null ? (
                                 <span>
                                   <strong>{lec.pass_rate}%</strong>{' '}
@@ -717,10 +1009,10 @@ export function HodCohortManager({
                                 '—'
                               )}
                             </td>
-                            <td className="mono num-col">
+                            <td className="mono num-col tabular-nums">
                               {lec.avg_cgpa !== null ? lec.avg_cgpa.toFixed(2) : '—'}
                             </td>
-                            <td className="mono num-col">
+                            <td className="mono num-col tabular-nums">
                               {lec.at_risk_count > 0 ? (
                                 <span className="status-pill is-carryover">
                                   {lec.at_risk_count}
@@ -761,7 +1053,29 @@ export function HodCohortManager({
                   </table>
                 </div>
               </div>
-            ) : null}
+            ) : (
+              <div className="empty-state" style={{ marginTop: 18 }}>
+                <Icon name="users" size={20} />
+                <p className="empty-state-title">
+                  No departmental lecturers found yet
+                </p>
+                <p className="empty-state-copy">
+                  Lecturer pass rates, average CGPA, and one-click advising controls will
+                  appear here once lecturers are assigned to{' '}
+                  {departmentName || 'this department'}.
+                </p>
+                <button
+                  type="button"
+                  className="secondary-button empty-state-action"
+                  onClick={() => {
+                    setCoverageTab('unassigned_levels');
+                    setCoverageOpen(true);
+                  }}
+                >
+                  Inspect department coverage
+                </button>
+              </div>
+            )}
           </>
         )}
       </section>
@@ -791,7 +1105,7 @@ export function HodCohortManager({
 
       {pendingUnassign ? (
         <div
-          className="modal-backdrop"
+          className="modal-backdrop modal-backdrop-top"
           role="alertdialog"
           aria-modal="true"
           aria-labelledby="unassign-confirm-title"
@@ -853,6 +1167,67 @@ export function HodCohortManager({
           </div>
         </div>
       ) : null}
+
+      <RoleReassignConfirmModal
+        open={Boolean(pendingCohortReplace)}
+        title={
+          pendingCohortReplace
+            ? `Replace ${pendingCohortReplace.targetLevel} Level advisor?`
+            : ''
+        }
+        description={
+          pendingCohortReplace
+            ? `${pendingCohortReplace.targetLevel} Level is currently advised by ${pendingCohortReplace.currentHolderName}.`
+            : ''
+        }
+        currentHolderName={pendingCohortReplace?.currentHolderName ?? ''}
+        currentHolderStaffId={pendingCohortReplace?.currentHolderStaffId ?? null}
+        currentRoleLabel={
+          pendingCohortReplace
+            ? `${pendingCohortReplace.targetLevel} Level Advisor`
+            : 'Level Advisor'
+        }
+        demotedRoleLabel="Unassigned Lecturer"
+        newAssigneeName={pendingCohortReplace?.newAdvisorName ?? ''}
+        newAssigneeStaffId={pendingCohortReplace?.newAdvisorStaffId ?? null}
+        newRoleLabel={
+          pendingCohortReplace
+            ? `${pendingCohortReplace.targetLevel} Level Advisor`
+            : 'Level Advisor'
+        }
+        consequenceNote={
+          pendingCohortReplace
+            ? `Continuing will lift the ${pendingCohortReplace.targetLevel} Level Advisor role from ${pendingCohortReplace.currentHolderName} (returning them to Unassigned Lecturer and archiving active student advising chats) and assign ${pendingCohortReplace.newAdvisorName} to ${pendingCohortReplace.targetLevel} Level.`
+            : undefined
+        }
+        requiresFallbackDepartment={false}
+        busy={busy}
+        confirmLabel={
+          pendingCohortReplace
+            ? `Replace & assign ${pendingCohortReplace.targetLevel}L`
+            : 'Confirm & continue'
+        }
+        onCancel={() => {
+          if (!busy) setPendingCohortReplace(null);
+        }}
+        onConfirm={() => {
+          if (!pendingCohortReplace) return;
+          assignLecturerToCohort(
+            pendingCohortReplace.targetLevel,
+            pendingCohortReplace.newAdvisorStaffId,
+            true
+          );
+        }}
+      />
+
+      <ValidationAlertModal
+        open={validationAlert.open}
+        title={validationAlert.title}
+        message={validationAlert.message}
+        detail={validationAlert.detail}
+        tone={validationAlert.tone}
+        onClose={() => setValidationAlert((prev) => ({ ...prev, open: false }))}
+      />
     </>
   );
 }

@@ -1,13 +1,18 @@
 import { NextResponse } from 'next/server';
+import { syncAuthRoleMetadata } from '@/lib/portal/role-transitions';
 import {
   getAdminStaffManagementData,
   getAuthenticatedPortalContext,
 } from '@/lib/portal/server';
-import type { Role } from '@/lib/types';
+import {
+  validateInitialLevelCohortSlot,
+  validateSingleHolderRoleTransition,
+  type RoleHolderSummary,
+  type StaffRole,
+} from '@/lib/scope';
 
 export const dynamic = 'force-dynamic';
 
-type StaffRole = Exclude<Role, 'student'>;
 const VALID_STAFF_ROLES = new Set<StaffRole>(['lecturer', 'hod', 'dean', 'admin']);
 
 async function requireAdmin() {
@@ -115,6 +120,8 @@ export async function POST(request: Request) {
     departmentId?: string | null;
     facultyId?: string | null;
     initialLevel?: number | string | null;
+    confirmedReplace?: boolean;
+    fallbackDepartmentId?: string | null;
   };
   try {
     payload = (await request.json()) as typeof payload;
@@ -126,7 +133,7 @@ export async function POST(request: Request) {
   const email = (payload.email || '').trim().toLowerCase();
   const password = payload.password || '';
   const staffId = (payload.staffId || '').trim().toUpperCase();
-  const role = payload.role;
+  const role: StaffRole = payload.role ?? 'lecturer';
 
   if (fullName.length < 2) {
     return NextResponse.json(
@@ -152,7 +159,7 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
-  if (!role || !VALID_STAFF_ROLES.has(role)) {
+  if (!VALID_STAFF_ROLES.has(role)) {
     return NextResponse.json(
       { error: 'Select a valid staff role (lecturer, hod, dean, or admin).' },
       { status: 400 }
@@ -162,6 +169,13 @@ export async function POST(request: Request) {
   let departmentId = payload.departmentId?.trim() || null;
   let facultyId = payload.facultyId?.trim() || null;
   let deptName = '';
+
+  if (role === 'admin') {
+    departmentId = null;
+    facultyId = null;
+  } else if (role === 'dean') {
+    departmentId = null;
+  }
 
   if (departmentId) {
     const { data: dept } = await service
@@ -194,23 +208,144 @@ export async function POST(request: Request) {
     );
   }
 
-  if (role === 'admin') {
-    departmentId = null;
-  }
-  if (role === 'dean') {
-    departmentId = null;
-  }
-
-  const { data: existingStaff } = await service
+  const { data: existingStaffId } = await service
     .from('profiles')
     .select('id')
     .eq('staff_id', staffId)
     .maybeSingle();
-  if (existingStaff) {
+  if (existingStaffId) {
     return NextResponse.json(
-      { error: `Staff ID ${staffId} is already assigned to another account.` },
+      {
+        error: `Staff ID ${staffId} is already assigned to another account.`,
+        code: 'ALREADY_ASSIGNED',
+        title: 'Already assigned',
+      },
       { status: 409 }
     );
+  }
+
+  const [staffRes, deptsRes, facsRes, activeAssignmentsRes] = await Promise.all([
+    service
+      .from('profiles')
+      .select('id, full_name, staff_id, email, role, department_id, faculty_id')
+      .in('role', ['lecturer', 'hod', 'dean', 'admin']),
+    service.from('departments').select('id, name, faculty_id'),
+    service.from('faculties').select('id, name'),
+    service
+      .from('adviser_assignments')
+      .select('lecturer_id, department_id, level')
+      .is('ends_at', null),
+  ]);
+
+  const deptMap = new Map((deptsRes.data ?? []).map((d) => [d.id, d]));
+  const facMap = new Map((facsRes.data ?? []).map((f) => [f.id, f.name]));
+  const staffNameMap = new Map((staffRes.data ?? []).map((s) => [s.id, s.full_name]));
+
+  const existingStaff: RoleHolderSummary[] = (staffRes.data ?? []).map((s) => ({
+    id: s.id,
+    full_name: s.full_name,
+    staff_id: s.staff_id,
+    email: s.email,
+    role: s.role as StaffRole,
+    department_id: s.department_id,
+    department_name: s.department_id ? deptMap.get(s.department_id)?.name ?? null : null,
+    faculty_id: s.faculty_id,
+    faculty_name: s.faculty_id ? facMap.get(s.faculty_id) ?? null : null,
+  }));
+
+  const cardinalityValidation = validateSingleHolderRoleTransition({
+    actorUserId: guard.ctx.userId,
+    targetUserId: null,
+    nextRole: role,
+    nextDepartmentId: departmentId,
+    nextFacultyId: facultyId,
+    existingStaff,
+    confirmedReplace: Boolean(payload.confirmedReplace),
+    fallbackDepartmentId: payload.fallbackDepartmentId ?? null,
+    validDepartmentIds: new Set((deptsRes.data ?? []).map((d) => d.id)),
+  });
+
+  if (!cardinalityValidation.ok) {
+    return NextResponse.json(
+      {
+        error: cardinalityValidation.message,
+        code: cardinalityValidation.code,
+        title: cardinalityValidation.title,
+        currentHolder: cardinalityValidation.currentHolder,
+        requiresFallbackDepartment:
+          cardinalityValidation.requiresFallbackDepartment ?? false,
+      },
+      { status: cardinalityValidation.status }
+    );
+  }
+
+  const rawLevel = payload.initialLevel
+    ? Number.parseInt(String(payload.initialLevel).replace(/\D+/g, ''), 10)
+    : null;
+
+  if (role === 'lecturer' && rawLevel) {
+    const classCheck = validateInitialLevelCohortSlot({
+      departmentId,
+      departmentName: deptName,
+      level: rawLevel,
+      existingClasses: (activeAssignmentsRes.data ?? []).map((a) => ({
+        department_id: a.department_id,
+        level: a.level,
+        assigned_advisor_id: a.lecturer_id,
+        assigned_advisor_name: staffNameMap.get(a.lecturer_id) ?? null,
+      })),
+    });
+
+    if (!classCheck.ok) {
+      return NextResponse.json(
+        {
+          error: classCheck.message,
+          code: classCheck.code,
+          title: classCheck.title,
+        },
+        { status: classCheck.status }
+      );
+    }
+  }
+
+  const displaced = cardinalityValidation.displacedHolder;
+  const now = new Date().toISOString();
+  let demotedPrevSnapshot: {
+    id: string;
+    role: StaffRole;
+    department_id: string | null;
+    faculty_id: string | null;
+  } | null = null;
+
+  if (displaced) {
+    const fallbackDeptId =
+      displaced.role === 'dean'
+        ? payload.fallbackDepartmentId?.trim() || null
+        : displaced.department_id;
+    const fallbackDept = fallbackDeptId ? deptMap.get(fallbackDeptId) : null;
+    const nextDisplacedFacultyId = fallbackDept?.faculty_id ?? displaced.faculty_id;
+
+    demotedPrevSnapshot = {
+      id: displaced.id,
+      role: displaced.role,
+      department_id: displaced.department_id,
+      faculty_id: displaced.faculty_id,
+    };
+
+    const { error: demoteErr } = await service
+      .from('profiles')
+      .update({
+        role: 'lecturer',
+        department_id: fallbackDeptId,
+        faculty_id: nextDisplacedFacultyId,
+        updated_at: now,
+      })
+      .eq('id', displaced.id);
+
+    if (demoteErr) {
+      return NextResponse.json({ error: demoteErr.message }, { status: 400 });
+    }
+    await syncAuthRoleMetadata(service, displaced.id, 'lecturer');
   }
 
   const { data: createdAuth, error: authErr } = await service.auth.admin.createUser({
@@ -226,6 +361,22 @@ export async function POST(request: Request) {
   });
 
   if (authErr || !createdAuth.user) {
+    if (demotedPrevSnapshot) {
+      await service
+        .from('profiles')
+        .update({
+          role: demotedPrevSnapshot.role,
+          department_id: demotedPrevSnapshot.department_id,
+          faculty_id: demotedPrevSnapshot.faculty_id,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', demotedPrevSnapshot.id);
+      await syncAuthRoleMetadata(
+        service,
+        demotedPrevSnapshot.id,
+        demotedPrevSnapshot.role
+      );
+    }
     const msg = authErr?.message || 'Could not create staff auth user.';
     const status = /already|exists|registered/i.test(msg) ? 409 : 400;
     return NextResponse.json({ error: msg }, { status });
@@ -243,27 +394,32 @@ export async function POST(request: Request) {
 
   if (insertErr) {
     await service.auth.admin.deleteUser(createdAuth.user.id);
+    if (demotedPrevSnapshot) {
+      await service
+        .from('profiles')
+        .update({
+          role: demotedPrevSnapshot.role,
+          department_id: demotedPrevSnapshot.department_id,
+          faculty_id: demotedPrevSnapshot.faculty_id,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', demotedPrevSnapshot.id);
+      await syncAuthRoleMetadata(
+        service,
+        demotedPrevSnapshot.id,
+        demotedPrevSnapshot.role
+      );
+    }
     return NextResponse.json({ error: insertErr.message }, { status: 400 });
   }
 
-  // Optional initial Level Advisor class cohort assignment when provisioning a Lecturer
-  const rawLevel = payload.initialLevel
-    ? Number.parseInt(String(payload.initialLevel).replace(/\D+/g, ''), 10)
-    : null;
+  // Optional initial Level Advisor class cohort assignment when provisioning an unassigned Lecturer
   if (
     role === 'lecturer' &&
     departmentId &&
     rawLevel &&
     [100, 200, 300, 400].includes(rawLevel)
   ) {
-    const now = new Date().toISOString();
-    await service
-      .from('adviser_assignments')
-      .update({ ends_at: now })
-      .eq('department_id', departmentId)
-      .eq('level', rawLevel)
-      .is('ends_at', null);
-
     const { error: assignErr } = await service.from('adviser_assignments').insert({
       lecturer_id: createdAuth.user.id,
       department_id: departmentId,
@@ -324,6 +480,29 @@ export async function POST(request: Request) {
     }
   }
 
+  if (displaced) {
+    await service.from('notifications').insert({
+      user_id: displaced.id,
+      kind: 'system',
+      title: 'Leadership role reassigned',
+      body: `Your ${displaced.role.toUpperCase()} role was reassigned to ${fullName}. You have been returned to regular Lecturer status.`,
+      href: '/dashboard/profile',
+      metadata: { previous_role: displaced.role, replaced_by: createdAuth.user.id },
+    });
+
+    await service.from('audit_events').insert({
+      actor_id: guard.ctx.userId,
+      action: 'staff_role_demoted',
+      entity_type: 'profile',
+      entity_id: displaced.id,
+      metadata: {
+        previous_role: displaced.role,
+        new_role: 'lecturer',
+        replaced_by: createdAuth.user.id,
+      },
+    });
+  }
+
   await service.from('audit_events').insert({
     actor_id: guard.ctx.userId,
     action: 'staff_account_created',
@@ -335,12 +514,18 @@ export async function POST(request: Request) {
       department_id: departmentId,
       faculty_id: facultyId,
       initial_level: rawLevel,
+      displaced_holder_id: displaced?.id ?? null,
     },
   });
 
   const data = await getAdminStaffManagementData(guard.ctx);
   return NextResponse.json(
-    { ok: true, id: createdAuth.user.id, ...data },
+    {
+      ok: true,
+      id: createdAuth.user.id,
+      displacedHolderName: displaced?.full_name ?? null,
+      ...data,
+    },
     { status: 201 }
   );
 }

@@ -1520,6 +1520,7 @@ export async function getStudentResultScans(
 export async function getAdminStaffManagementData(
   ctx: AuthenticatedPortalContext
 ): Promise<{
+  currentUserId: string;
   stats: AdminStatsSummary;
   staff: StaffMemberRecord[];
   faculties: FacultyOption[];
@@ -1528,6 +1529,7 @@ export async function getAdminStaffManagementData(
 }> {
   if (ctx.profile.role !== 'admin') {
     return {
+      currentUserId: ctx.userId,
       stats: {
         students: 0,
         staff: 0,
@@ -1730,6 +1732,7 @@ export async function getAdminStaffManagementData(
   };
 
   return {
+    currentUserId: ctx.userId,
     stats,
     staff,
     faculties: facsRes.data ?? [],
