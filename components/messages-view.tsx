@@ -48,24 +48,54 @@ function formatShortRelative(iso: string) {
 }
 
 export function MessagesView({
+  currentUserId,
   profile,
   initialActiveChats,
   initialArchivedChats,
   initialChatWith = null,
   initialEnsuredChatId = null,
+  initialDeepLinkError = null,
 }: {
+  currentUserId: string;
   profile: Profile;
   initialActiveChats: ChatThread[];
   initialArchivedChats: ChatThread[];
   initialChatWith?: string | null;
   initialEnsuredChatId?: string | null;
+  initialDeepLinkError?: string | null;
 }) {
   const searchParams = useSearchParams();
   const activeChatWith =
     searchParams.get('chatWith')?.trim() || initialChatWith || null;
 
+  const isAllowedStudentPartner = useCallback(
+    (partnerUserId: string) => {
+      if (partnerUserId === currentUserId) return false;
+      if (profile.role !== 'student') return true;
+      return Boolean(
+        profile.assigned_advisor?.id &&
+          profile.assigned_advisor.id === partnerUserId
+      );
+    },
+    [currentUserId, profile.role, profile.assigned_advisor?.id]
+  );
+
+  const sanitizedInitialActive = useMemo(
+    () =>
+      initialActiveChats.filter((c) => isAllowedStudentPartner(c.partner.user_id)),
+    [initialActiveChats, isAllowedStudentPartner]
+  );
+
+  const sanitizedInitialArchived = useMemo(
+    () =>
+      profile.role === 'student'
+        ? []
+        : initialArchivedChats.filter((c) => c.partner.user_id !== currentUserId),
+    [initialArchivedChats, profile.role, currentUserId]
+  );
+
   const deepLinkedActive = activeChatWith
-    ? initialActiveChats.find(
+    ? sanitizedInitialActive.find(
         (c) =>
           c.partner.user_id === activeChatWith ||
           (initialEnsuredChatId ? c.id === initialEnsuredChatId : false)
@@ -73,11 +103,13 @@ export function MessagesView({
     : null;
   const deepLinkedArchived =
     activeChatWith && !deepLinkedActive
-      ? initialArchivedChats.find((c) => c.partner.user_id === activeChatWith) ?? null
+      ? sanitizedInitialArchived.find((c) => c.partner.user_id === activeChatWith) ?? null
       : null;
 
-  const [activeChats, setActiveChats] = useState<ChatThread[]>(initialActiveChats);
-  const [archivedChats, setArchivedChats] = useState<ChatThread[]>(initialArchivedChats);
+  const [activeChats, setActiveChats] = useState<ChatThread[]>(sanitizedInitialActive);
+  const [archivedChats, setArchivedChats] = useState<ChatThread[]>(
+    sanitizedInitialArchived
+  );
   const [tab, setTab] = useState<'active' | 'archived'>(
     deepLinkedArchived ? 'archived' : 'active'
   );
@@ -86,18 +118,24 @@ export function MessagesView({
     deepLinkedActive?.id ??
       initialEnsuredChatId ??
       deepLinkedArchived?.id ??
-      initialActiveChats[0]?.id ??
-      initialArchivedChats[0]?.id ??
+      sanitizedInitialActive[0]?.id ??
+      sanitizedInitialArchived[0]?.id ??
       null
   );
   const [mobileShowThread, setMobileShowThread] = useState(
-    Boolean(deepLinkedActive || deepLinkedArchived || initialEnsuredChatId) ||
-      (initialActiveChats.length === 1 && profile.role === 'student')
+    Boolean(
+      deepLinkedActive ||
+        deepLinkedArchived ||
+        initialEnsuredChatId ||
+        initialDeepLinkError
+    ) || (sanitizedInitialActive.length === 1 && profile.role === 'student')
   );
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [resolvingDeepLink, setResolvingDeepLink] = useState(false);
-  const [deepLinkError, setDeepLinkError] = useState<string | null>(null);
+  const [deepLinkError, setDeepLinkError] = useState<string | null>(
+    initialDeepLinkError
+  );
   const [errorText, setErrorText] = useState<string | null>(null);
   const [partnerTyping, setPartnerTyping] = useState(false);
   const [showProfileDrawer, setShowProfileDrawer] = useState(false);
@@ -125,8 +163,8 @@ export function MessagesView({
     return source.filter(
       (c) =>
         c.partner.name.toLowerCase().includes(q) ||
-        (c.partner.identifier ?? '').toLowerCase().includes(q) ||
-        (c.partner.department ?? '').toLowerCase().includes(q)
+        (c.partner.department ?? '').toLowerCase().includes(q) ||
+        c.partner.role_label.toLowerCase().includes(q)
     );
   }, [tab, activeChats, archivedChats, search]);
 
@@ -145,14 +183,24 @@ export function MessagesView({
           ensuredChatId?: string | null;
           deepLinkError?: string | null;
         };
-        if (data.activeChats) setActiveChats(data.activeChats);
-        if (data.archivedChats) setArchivedChats(data.archivedChats);
+        if (data.activeChats) {
+          setActiveChats(
+            data.activeChats.filter((c) => isAllowedStudentPartner(c.partner.user_id))
+          );
+        }
+        if (data.archivedChats) {
+          setArchivedChats(
+            profile.role === 'student'
+              ? []
+              : data.archivedChats.filter((c) => c.partner.user_id !== currentUserId)
+          );
+        }
         return data;
       } catch {
         return null;
       }
     },
-    [activeChatWith]
+    [activeChatWith, currentUserId, isAllowedStudentPartner, profile.role]
   );
 
   // Resolve ?chatWith=<userId> whenever URL search param changes or navigates client-side
@@ -160,6 +208,13 @@ export function MessagesView({
     if (!activeChatWith) {
       lastHandledDeepLinkRef.current = null;
       setDeepLinkError(null);
+      return;
+    }
+
+    if (activeChatWith === currentUserId) {
+      lastHandledDeepLinkRef.current = activeChatWith;
+      setDeepLinkError('You cannot send a message to yourself.');
+      setMobileShowThread(true);
       return;
     }
 
@@ -241,7 +296,7 @@ export function MessagesView({
     return () => {
       cancelled = true;
     };
-  }, [activeChatWith, activeChats, archivedChats, refreshThreads]);
+  }, [activeChatWith, activeChats, archivedChats, currentUserId, refreshThreads]);
 
   const markChatRead = useCallback(async (chatId: string) => {
     try {
@@ -346,6 +401,16 @@ export function MessagesView({
   async function sendMessage(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedChat || selectedChat.status !== 'active' || sending) return;
+    if (selectedChat.partner.user_id === currentUserId) {
+      setErrorText('You cannot send a message to yourself.');
+      return;
+    }
+    if (!isAllowedStudentPartner(selectedChat.partner.user_id)) {
+      setErrorText(
+        'Students may only message their currently assigned direct level advisor.'
+      );
+      return;
+    }
     const text = draft.trim();
     if (!text) return;
 
@@ -417,28 +482,30 @@ export function MessagesView({
               <span className="badge-chip">{activeChats.length} active</span>
             </div>
 
-            <div className="dm-tabs" role="tablist" aria-label="Conversation status">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'active'}
-                className={tab === 'active' ? 'active' : ''}
-                onClick={() => setTab('active')}
-              >
-                <Icon name="message" size={14} />
-                <span>Active ({activeChats.length})</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'archived'}
-                className={tab === 'archived' ? 'active' : ''}
-                onClick={() => setTab('archived')}
-              >
-                <Icon name="archive" size={14} />
-                <span>Archived ({archivedChats.length})</span>
-              </button>
-            </div>
+            {profile.role !== 'student' ? (
+              <div className="dm-tabs" role="tablist" aria-label="Conversation status">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'active'}
+                  className={tab === 'active' ? 'active' : ''}
+                  onClick={() => setTab('active')}
+                >
+                  <Icon name="message" size={14} />
+                  <span>Active ({activeChats.length})</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'archived'}
+                  className={tab === 'archived' ? 'active' : ''}
+                  onClick={() => setTab('archived')}
+                >
+                  <Icon name="archive" size={14} />
+                  <span>Archived ({archivedChats.length})</span>
+                </button>
+              </div>
+            ) : null}
 
             <div className="dm-search-wrap">
               <span className="dm-search-icon">
@@ -512,7 +579,7 @@ export function MessagesView({
                         <span className="dm-thread-preview">
                           {chat.last_message
                             ? `${chat.last_message.is_mine ? 'You: ' : ''}${chat.last_message.body}`
-                            : `${chat.partner.role_label}${chat.partner.identifier ? ` · ${chat.partner.identifier}` : ''}`}
+                            : `${chat.partner.role_label}${chat.partner.department ? ` · ${chat.partner.department}` : ''}`}
                         </span>
                         {chat.unread_count > 0 ? (
                           <span className="dm-unread-pill">{chat.unread_count}</span>
@@ -614,7 +681,6 @@ export function MessagesView({
                     </div>
                     <p className="dm-header-sub">
                       {[
-                        selectedChat.partner.identifier,
                         selectedChat.partner.department,
                         selectedChat.partner.level,
                       ]
@@ -662,16 +728,6 @@ export function MessagesView({
                       <span>Role</span>
                       <strong>{selectedChat.partner.role_label}</strong>
                     </div>
-                    {selectedChat.partner.identifier ? (
-                      <div>
-                        <span>
-                          {selectedChat.partner.role === 'student'
-                            ? 'Matric No.'
-                            : 'Staff ID'}
-                        </span>
-                        <strong className="mono">{selectedChat.partner.identifier}</strong>
-                      </div>
-                    ) : null}
                     <div>
                       <span>Department</span>
                       <strong>{selectedChat.partner.department || 'Faculty-wide'}</strong>
@@ -680,10 +736,10 @@ export function MessagesView({
                       <span>Faculty</span>
                       <strong>{selectedChat.partner.faculty || 'LASU Central'}</strong>
                     </div>
-                    {selectedChat.partner.email ? (
+                    {selectedChat.partner.level ? (
                       <div>
-                        <span>Staff Email</span>
-                        <strong>{selectedChat.partner.email}</strong>
+                        <span>Level</span>
+                        <strong>{selectedChat.partner.level}</strong>
                       </div>
                     ) : null}
                   </div>

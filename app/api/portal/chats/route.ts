@@ -27,7 +27,9 @@ export async function GET(request: Request) {
 
   const threads = await getMessagesThreads(ctx, chatWith);
   let deepLinkError: string | null = null;
-  if (chatWith && chatWith !== ctx.userId && !threads.ensuredChatId) {
+  if (chatWith === ctx.userId) {
+    deepLinkError = 'You cannot send a message to yourself.';
+  } else if (chatWith && !threads.ensuredChatId) {
     const check = await ensureAuthorizedDirectChat(ctx, chatWith);
     if (!check.ok) {
       deepLinkError = check.error;
@@ -63,6 +65,13 @@ export async function POST(request: Request) {
   let chatId = (payload.chatId || '').trim();
   const targetRecipientId = (payload.recipientId || '').trim();
   const body = (payload.body || '').trim();
+
+  if (targetRecipientId && targetRecipientId === ctx.userId) {
+    return NextResponse.json(
+      { error: 'You cannot send a message to yourself.' },
+      { status: 400 }
+    );
+  }
 
   if (!chatId && targetRecipientId) {
     const ensured = await ensureAuthorizedDirectChat(ctx, targetRecipientId);
@@ -256,6 +265,21 @@ export async function POST(request: Request) {
 
   const recipientId =
     chat.student_id === ctx.userId ? chat.advisor_id : chat.student_id;
+
+  if (!recipientId || recipientId === ctx.userId || chat.student_id === chat.advisor_id) {
+    return NextResponse.json(
+      { error: 'You cannot send a message to yourself.' },
+      { status: 400 }
+    );
+  }
+
+  const scopeCheck = await ensureAuthorizedDirectChat(ctx, recipientId);
+  if (!scopeCheck.ok) {
+    return NextResponse.json(
+      { error: scopeCheck.error },
+      { status: scopeCheck.status }
+    );
+  }
 
   const dedupCutoff = new Date(Date.now() - 10 * 1000).toISOString();
   const { data: recentDuplicate } = await writer

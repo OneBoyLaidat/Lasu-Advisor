@@ -19,7 +19,7 @@ const FACULTY_DEPARTMENTS: ReadonlyArray<{ code: DeptCode; name: string }> = [
   { code: 'ICT', name: 'Information and Communication Technology' },
 ];
 
-const DEMO_STAFF: ReadonlyArray<{
+export const DEMO_STAFF: ReadonlyArray<{
   key: string;
   fullName: string;
   email: string;
@@ -192,7 +192,7 @@ const DEMO_STAFF: ReadonlyArray<{
   },
 ];
 
-const DEMO_STUDENTS: ReadonlyArray<{
+export const DEMO_STUDENTS: ReadonlyArray<{
   key: string;
   fullName: string;
   matricNo: string;
@@ -502,6 +502,20 @@ const DEMO_STUDENTS: ReadonlyArray<{
   },
 ];
 
+export const DEMO_COHORT_PLAN: ReadonlyArray<{
+  deptCode: DeptCode;
+  level: number;
+  admissionSession: string;
+  lecturerKey: string;
+}> = [
+  { deptCode: 'CSC', level: 300, admissionSession: '2024/2025', lecturerKey: 'lecturer' },
+  { deptCode: 'CSC', level: 100, admissionSession: '2026/2027', lecturerKey: 'lecturer2' },
+  { deptCode: 'SWE', level: 200, admissionSession: '2025/2026', lecturerKey: 'lecturer_swe' },
+  { deptCode: 'CYB', level: 300, admissionSession: '2024/2025', lecturerKey: 'lecturer_cyb' },
+  { deptCode: 'DAS', level: 200, admissionSession: '2025/2026', lecturerKey: 'lecturer_das' },
+  { deptCode: 'ICT', level: 100, admissionSession: '2026/2027', lecturerKey: 'lecturer_ict' },
+];
+
 export function getDemoAuthCredentials(roleKey: DemoProfileKey): {
   email: string;
   password: string;
@@ -719,22 +733,8 @@ export async function seedDemoDataset(
   }
 
   // 4. Seed initial same-department cohort assignments ONLY if no seed marker & no history for that level/lecturer
-  const cohortPlan: ReadonlyArray<{
-    deptCode: DeptCode;
-    level: number;
-    admissionSession: string;
-    lecturerKey: string;
-  }> = [
-    { deptCode: 'CSC', level: 300, admissionSession: '2024/2025', lecturerKey: 'lecturer' },
-    { deptCode: 'CSC', level: 100, admissionSession: '2026/2027', lecturerKey: 'lecturer2' },
-    { deptCode: 'SWE', level: 200, admissionSession: '2025/2026', lecturerKey: 'lecturer_swe' },
-    { deptCode: 'CYB', level: 300, admissionSession: '2024/2025', lecturerKey: 'lecturer_cyb' },
-    { deptCode: 'DAS', level: 200, admissionSession: '2025/2026', lecturerKey: 'lecturer_das' },
-    { deptCode: 'ICT', level: 100, admissionSession: '2026/2027', lecturerKey: 'lecturer_ict' },
-  ];
-
   if (!alreadyInitialized) {
-    for (const cp of cohortPlan) {
+    for (const cp of DEMO_COHORT_PLAN) {
       const dept = deptMap.get(cp.deptCode);
       const lecturerId = staffIds[cp.lecturerKey];
       if (!dept || !lecturerId) continue;

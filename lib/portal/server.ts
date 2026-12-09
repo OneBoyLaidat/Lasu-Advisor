@@ -113,53 +113,63 @@ async function resolveAssignedAdvisorForStudent(
     id: string;
     full_name: string;
     role: Role;
-    email: string | null;
-    staff_id: string | null;
     department_id: string | null;
     faculty_id: string | null;
   } | null = null;
 
-  if (explicitAdvisorId) {
-    const { data: explicitAdv } = await reader
+  const targetLevel = Math.min(400, level);
+
+  const { data: deptLevelAssignment } = await reader
+    .from('adviser_assignments')
+    .select('lecturer_id')
+    .eq('department_id', departmentId)
+    .eq('level', targetLevel)
+    .is('ends_at', null)
+    .order('starts_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (deptLevelAssignment?.lecturer_id) {
+    const { data: cohortAdv } = await reader
       .from('profiles')
-      .select('id, full_name, role, email, staff_id, department_id, faculty_id')
-      .eq('id', explicitAdvisorId)
+      .select('id, full_name, role, department_id, faculty_id')
+      .eq('id', deptLevelAssignment.lecturer_id)
       .maybeSingle();
 
     if (
+      cohortAdv &&
+      cohortAdv.department_id === departmentId &&
+      cohortAdv.role === 'lecturer'
+    ) {
+      adv = cohortAdv;
+    }
+  } else if (explicitAdvisorId) {
+    const [{ data: explicitAdv }, { data: otherActive }] = await Promise.all([
+      reader
+        .from('profiles')
+        .select('id, full_name, role, department_id, faculty_id')
+        .eq('id', explicitAdvisorId)
+        .maybeSingle(),
+      reader
+        .from('adviser_assignments')
+        .select('department_id, level')
+        .eq('lecturer_id', explicitAdvisorId)
+        .is('ends_at', null)
+        .limit(1)
+        .maybeSingle(),
+    ]);
+
+    const conflictsOtherCohort =
+      Boolean(otherActive) &&
+      (otherActive?.department_id !== departmentId || otherActive?.level !== targetLevel);
+
+    if (
+      !conflictsOtherCohort &&
       explicitAdv &&
       explicitAdv.department_id === departmentId &&
       explicitAdv.role === 'lecturer'
     ) {
       adv = explicitAdv;
-    }
-  }
-
-  if (!adv) {
-    const { data: deptLevelAssignment } = await reader
-      .from('adviser_assignments')
-      .select('lecturer_id')
-      .eq('department_id', departmentId)
-      .eq('level', Math.min(400, level))
-      .is('ends_at', null)
-      .order('starts_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (deptLevelAssignment?.lecturer_id) {
-      const { data: cohortAdv } = await reader
-        .from('profiles')
-        .select('id, full_name, role, email, staff_id, department_id, faculty_id')
-        .eq('id', deptLevelAssignment.lecturer_id)
-        .maybeSingle();
-
-      if (
-        cohortAdv &&
-        cohortAdv.department_id === departmentId &&
-        cohortAdv.role === 'lecturer'
-      ) {
-        adv = cohortAdv;
-      }
     }
   }
 
@@ -181,11 +191,11 @@ async function resolveAssignedAdvisorForStudent(
     summary: {
       id: adv.id,
       name: adv.full_name,
-      staff_id: adv.staff_id,
+      staff_id: null,
       department: deptRes.data?.name ?? null,
       faculty: facRes.data?.name ?? null,
       role_label: roleDisplayLabel(adv.role),
-      email: adv.email,
+      email: null,
     },
   };
 }
@@ -2499,6 +2509,9 @@ export async function ensureAuthorizedDirectChat(
   if (!cleanTarget) {
     return { ok: false, status: 400, error: 'Target recipient ID is required.' };
   }
+  if (cleanTarget === ctx.userId) {
+    return { ok: false, status: 400, error: 'You cannot send a message to yourself.' };
+  }
 
   const writer = ctx.service ?? ctx.supabase;
   const { data: targetProfile } = await ctx.reader
@@ -2752,20 +2765,25 @@ async function getFallbackMessageThreads(
 
   for (const m of directMessages ?? []) {
     const partnerId = m.sender_id === ctx.userId ? m.recipient_id : m.sender_id;
-    if (partnerId && partnerId !== ctx.userId) {
+    if (
+      ctx.profile.role !== 'student' &&
+      partnerId &&
+      partnerId !== ctx.userId
+    ) {
       authorizedPartnerIds.add(partnerId);
     }
   }
 
+  authorizedPartnerIds.delete(ctx.userId);
   const partnerIds = Array.from(authorizedPartnerIds);
   if (partnerIds.length === 0) {
-    return { activeChats: [], archivedChats: [], ensuredChatId };
+    return { activeChats: [], archivedChats: [], ensuredChatId: null };
   }
 
   const [partnersRes, partnerStudentsRes, deptsRes, facsRes] = await Promise.all([
     ctx.reader
       .from('profiles')
-      .select('id, full_name, role, email, staff_id, department_id, faculty_id')
+      .select('id, full_name, role, staff_id, department_id, faculty_id')
       .in('id', partnerIds),
     ctx.reader
       .from('student_profiles')
@@ -2787,7 +2805,9 @@ async function getFallbackMessageThreads(
 
   for (const m of directMessages ?? []) {
     const partnerId = m.sender_id === ctx.userId ? m.recipient_id : m.sender_id;
-    if (!partnerId || partnerId === ctx.userId) continue;
+    if (!partnerId || partnerId === ctx.userId || !authorizedPartnerIds.has(partnerId)) {
+      continue;
+    }
     const syntheticChatId = makeDirectChatId(partnerId);
     const isMine = m.sender_id === ctx.userId;
     const senderProfile = isMine ? null : partnerMap.get(m.sender_id);
@@ -2832,12 +2852,17 @@ async function getFallbackMessageThreads(
           name: p.full_name,
           role: p.role,
           role_label: roleDisplayLabel(p.role),
-          identifier: p.role === 'student' ? sp?.matric_no ?? null : p.staff_id,
+          identifier:
+            ctx.profile.role === 'student'
+              ? null
+              : p.role === 'student'
+                ? sp?.matric_no ?? null
+                : p.staff_id,
           department: p.department_id ? deptNameMap.get(p.department_id) ?? null : null,
           faculty: p.faculty_id ? facNameMap.get(p.faculty_id) ?? null : null,
           level: sp?.level ? `${sp.level} Level` : null,
           admission_session: sp?.admission_session ?? null,
-          email: p.email,
+          email: null,
         },
         last_message: last
           ? {
@@ -2898,17 +2923,20 @@ export async function getMessagesThreads(
     }
   }
 
-  let chatRows = chatsQuery.data ?? [];
+  let chatRows = (chatsQuery.data ?? []).filter(
+    (c) => c.student_id !== c.advisor_id
+  );
   let createdAny = false;
   let ensuredChatId: string | null = null;
+  let studentResolvedAdvisorId: string | null = null;
 
   if (ctx.profile.role === 'student') {
-    const resolvedAdvisorId = await resolveAdvisorIdForStudent(ctx, ctx.userId);
+    studentResolvedAdvisorId = await resolveAdvisorIdForStudent(ctx, ctx.userId);
     const staleChats = chatRows.filter(
       (c) =>
         c.status === 'active' &&
         c.chat_kind === 'student_advisor' &&
-        c.advisor_id !== resolvedAdvisorId
+        c.advisor_id !== studentResolvedAdvisorId
     );
     if (staleChats.length > 0) {
       await writer
@@ -2916,7 +2944,7 @@ export async function getMessagesThreads(
         .update({
           status: 'archived',
           archived_at: new Date().toISOString(),
-          archived_reason: resolvedAdvisorId
+          archived_reason: studentResolvedAdvisorId
             ? 'Level advisor updated'
             : 'Level advisor unassigned',
         })
@@ -2927,23 +2955,26 @@ export async function getMessagesThreads(
       createdAny = true;
     }
 
-    if (resolvedAdvisorId) {
+    if (studentResolvedAdvisorId) {
       const existingMatch = chatRows.find(
-        (c) => c.status === 'active' && c.advisor_id === resolvedAdvisorId
+        (c) =>
+          c.status === 'active' &&
+          c.chat_kind === 'student_advisor' &&
+          c.advisor_id === studentResolvedAdvisorId
       );
       if (existingMatch) {
-        if (ensureChatWithUserId === resolvedAdvisorId) {
+        if (ensureChatWithUserId === studentResolvedAdvisorId) {
           ensuredChatId = existingMatch.id;
         }
       } else {
         const ensured = await ensureActiveStudentAdvisorChat(
           ctx,
           ctx.userId,
-          resolvedAdvisorId
+          studentResolvedAdvisorId
         );
         if (ensured) {
           createdAny = true;
-          if (ensureChatWithUserId === resolvedAdvisorId) {
+          if (ensureChatWithUserId === studentResolvedAdvisorId) {
             ensuredChatId = ensured;
           }
         }
@@ -3130,10 +3161,30 @@ export async function getMessagesThreads(
     if (reloadErr && isSchemaCacheMissingTableError(reloadErr, 'chats')) {
       return getFallbackMessageThreads(ctx, ensureChatWithUserId);
     }
-    chatRows = reloadedChats ?? chatRows;
+    chatRows = (reloadedChats ?? chatRows).filter(
+      (c) => c.student_id !== c.advisor_id
+    );
   }
 
-  if (ensureChatWithUserId && !ensuredChatId) {
+  // Strictly restrict students to ONLY their currently assigned direct Level Advisor thread
+  // so non-advisors / former advisors cannot have their profiles viewed or be messaged.
+  if (ctx.profile.role === 'student') {
+    if (!studentResolvedAdvisorId) {
+      return { activeChats: [], archivedChats: [], ensuredChatId: null };
+    }
+    chatRows = chatRows.filter(
+      (c) =>
+        c.status === 'active' &&
+        c.chat_kind === 'student_advisor' &&
+        c.student_id === ctx.userId &&
+        c.advisor_id === studentResolvedAdvisorId
+    );
+    if (ensureChatWithUserId && ensureChatWithUserId !== studentResolvedAdvisorId) {
+      ensuredChatId = null;
+    }
+  }
+
+  if (ensureChatWithUserId && ensureChatWithUserId !== ctx.userId && !ensuredChatId) {
     const found = chatRows.find(
       (c) =>
         (c.student_id === ensureChatWithUserId ||
@@ -3149,7 +3200,9 @@ export async function getMessagesThreads(
 
   const partnerIds = Array.from(
     new Set(
-      chatRows.map((c) => (c.student_id === ctx.userId ? c.advisor_id : c.student_id))
+      chatRows
+        .map((c) => (c.student_id === ctx.userId ? c.advisor_id : c.student_id))
+        .filter((pid) => pid !== ctx.userId)
     )
   );
 
@@ -3158,7 +3211,7 @@ export async function getMessagesThreads(
       partnerIds.length > 0
         ? ctx.reader
             .from('profiles')
-            .select('id, full_name, role, email, staff_id, department_id, faculty_id')
+            .select('id, full_name, role, staff_id, department_id, faculty_id')
             .in('id', partnerIds)
         : Promise.resolve({ data: [] }),
       partnerIds.length > 0
@@ -3213,8 +3266,9 @@ export async function getMessagesThreads(
   }
 
   const threads: ChatThread[] = chatRows
-    .map((c) => {
+    .map((c): ChatThread | null => {
       const partnerId = c.student_id === ctx.userId ? c.advisor_id : c.student_id;
+      if (partnerId === ctx.userId) return null;
       const p = partnerMap.get(partnerId);
       if (!p) return null;
       const sp = studentMetaMap.get(partnerId);
@@ -3233,12 +3287,17 @@ export async function getMessagesThreads(
           name: p.full_name,
           role: p.role,
           role_label: roleDisplayLabel(p.role),
-          identifier: p.role === 'student' ? sp?.matric_no ?? null : p.staff_id,
+          identifier:
+            ctx.profile.role === 'student'
+              ? null
+              : p.role === 'student'
+                ? sp?.matric_no ?? null
+                : p.staff_id,
           department: p.department_id ? deptNameMap.get(p.department_id) ?? null : null,
           faculty: p.faculty_id ? facNameMap.get(p.faculty_id) ?? null : null,
           level: sp?.level ? `${sp.level} Level` : null,
           admission_session: sp?.admission_session ?? null,
-          email: p.email,
+          email: null,
         },
         last_message: last
           ? {
@@ -3248,13 +3307,16 @@ export async function getMessagesThreads(
             }
           : null,
         messages: msgs,
-      } satisfies ChatThread;
+      };
     })
     .filter((t): t is ChatThread => t !== null);
 
   return {
     activeChats: threads.filter((t) => t.status === 'active'),
-    archivedChats: threads.filter((t) => t.status === 'archived'),
+    archivedChats:
+      ctx.profile.role === 'student'
+        ? []
+        : threads.filter((t) => t.status === 'archived'),
     ensuredChatId,
   };
 }

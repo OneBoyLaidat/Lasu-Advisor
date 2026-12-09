@@ -39,12 +39,20 @@ import { HodCohortManager } from './hod-cohort-manager';
 import { Icon } from './icons';
 import { StudentProfileModal } from './student-profile-modal';
 
-const ROLE_TITLES: Record<Role, string> = {
-  student: 'Student dashboard',
-  lecturer: 'Level advisor dashboard',
-  hod: 'Departmental dashboard',
-  dean: 'Faculty Dean dashboard',
-  admin: 'Administrator dashboard',
+const ROLE_EYEBROWS: Record<Role, string> = {
+  student: 'STUDENT · ACADEMIC OVERVIEW',
+  lecturer: 'LEVEL ADVISOR · COHORT OVERVIEW',
+  hod: 'HEAD OF DEPARTMENT · OVERVIEW',
+  dean: 'FACULTY DEAN · OVERVIEW',
+  admin: 'PORTAL ADMINISTRATION · OVERVIEW',
+};
+
+const ROLE_LABELS: Record<Role, string> = {
+  student: 'Student',
+  lecturer: 'Level Advisor',
+  hod: 'Head of Department',
+  dean: 'Faculty Dean',
+  admin: 'Portal Administrator',
 };
 
 function getInitials(name: string) {
@@ -236,10 +244,10 @@ export function DashboardView({
     profile.role === 'hod' ||
     profile.role === 'dean';
 
-  const identifierLabel =
-    profile.role === 'student'
-      ? profile.matric_no || 'Matric pending'
-      : profile.staff_id || profile.email || 'Staff ID';
+  const profileChipSubtitle =
+    profile.role === 'dean'
+      ? deanData?.summary.faculty_name || profile.faculty || ROLE_LABELS[profile.role]
+      : profile.department || profile.faculty || ROLE_LABELS[profile.role];
 
   const [expandedSemKeys, setExpandedSemKeys] = useState<string[]>(() => {
     if (profile.role === 'student' && studentOverview?.semesters[0]) {
@@ -574,12 +582,15 @@ export function DashboardView({
 
   const subtitleLabel =
     profile.role === 'dean'
-      ? `${profile.full_name} · ${
-          deanData?.summary.faculty_name || profile.faculty || 'Assigned Faculty'
-        }`
-      : `${profile.full_name} · ${
-          profile.department || profile.faculty || 'Lagos State University'
-        }`;
+      ? deanData?.summary.faculty_name || profile.faculty || 'Assigned Faculty'
+      : profile.role === 'student'
+        ? [
+            profile.department || profile.faculty || 'Lagos State University',
+            profile.level,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : profile.department || profile.faculty || 'Lagos State University';
 
   return (
     <main className="page">
@@ -589,22 +600,22 @@ export function DashboardView({
           <div className="dash-title-group">
             <span className="eyebrow">
               <Icon name="layers" size={13} />
-              <span>{profile.role.toUpperCase()} · OVERVIEW</span>
+              <span>{ROLE_EYEBROWS[profile.role]}</span>
             </span>
-            <h1 className="dash-title">{ROLE_TITLES[profile.role]}</h1>
+            <h1 className="dash-title">Welcome, {profile.full_name}</h1>
             <p className="dash-subtitle">{subtitleLabel}</p>
           </div>
         </div>
 
-        <div className="profile-chip">
+        <Link href="/dashboard/profile" className="profile-chip">
           <div className="profile-avatar" aria-hidden="true">
             {getInitials(profile.full_name) || 'LA'}
           </div>
           <div className="profile-chip-meta">
             <strong>{profile.full_name}</strong>
-            <span className="mono">{identifierLabel}</span>
+            <span>{profileChipSubtitle}</span>
           </div>
-        </div>
+        </Link>
       </header>
 
       {/* ADMIN VIEW: Minimal 5 summary cards, User Provisioning Modal, Org Hierarchy & Filterable Staff Table */}
@@ -720,15 +731,14 @@ export function DashboardView({
                 {getInitials(profile.assigned_advisor.name) || 'LA'}
               </div>
               <div className="advisor-card-meta">
-                <span className="advisor-card-eyebrow">
-                  Your Level Advisor · {profile.level || 'Cohort'}
-                </span>
+                <span className="advisor-card-eyebrow">Your level advisor is</span>
                 <strong>{profile.assigned_advisor.name}</strong>
                 <span>
                   {[
                     profile.assigned_advisor.role_label,
-                    profile.assigned_advisor.staff_id,
                     profile.assigned_advisor.department,
+                    profile.level,
+                    `Advisee: ${profile.full_name}`,
                   ]
                     .filter(Boolean)
                     .join(' · ')}
@@ -745,12 +755,17 @@ export function DashboardView({
             <div className="empty-state">
               <Icon name="user" size={20} />
               <div>
+                <span className="advisor-card-eyebrow" style={{ display: 'block', marginBottom: 4 }}>
+                  Your level advisor is
+                </span>
                 <strong style={{ display: 'block', marginBottom: 4 }}>
-                  No Level Advisor assigned yet
+                  Not assigned yet
                 </strong>
                 <span>
-                  Your Head of Department assigns one Level Advisor to each cohort
-                  (100L–400L). Once assigned, you can message them directly here.
+                  No level advisor has been assigned for {profile.full_name} (
+                  {[profile.department, profile.level].filter(Boolean).join(' · ') ||
+                    'Cohort'}
+                  ) yet. Your Head of Department assigns one lecturer per level.
                 </span>
               </div>
             </div>

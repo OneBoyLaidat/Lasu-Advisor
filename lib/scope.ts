@@ -404,7 +404,7 @@ export function resolveDirectChatPermission(
     }
   | { allowed: false; reason: string } {
   if (!actor.userId || !target.userId || actor.userId === target.userId) {
-    return { allowed: false, reason: 'Cannot start a chat with yourself.' };
+    return { allowed: false, reason: 'You cannot send a message to yourself.' };
   }
 
   const sameDepartment =

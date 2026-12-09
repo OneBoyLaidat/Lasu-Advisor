@@ -10,7 +10,12 @@ import {
   validateSingleHolderRoleTransition,
   type RoleHolderSummary,
 } from '../lib/scope';
-import { shouldSeedMissingRecord } from '../lib/portal/demo-seed';
+import {
+  DEMO_COHORT_PLAN,
+  DEMO_STAFF,
+  DEMO_STUDENTS,
+  shouldSeedMissingRecord,
+} from '../lib/portal/demo-seed';
 import {
   getSupabaseConfig,
   hasSupabaseAuthCookie,
@@ -584,4 +589,169 @@ test('validateInitialLevelCohortSlot blocks already-assigned classes with 409 LE
     existingClasses: classes,
   });
   assert.deepEqual(unassignedSkip, { ok: true });
+});
+
+test('resolveDirectChatPermission blocks self-messaging for every role and limits students strictly to their current direct lecturer advisor', () => {
+  const selfActors = [
+    { userId: 'u-stu', role: 'student' as const, departmentId: DEPT_CSC, facultyId: FAC_1, assignedAdvisorId: 'u-stu' },
+    { userId: 'u-lec', role: 'lecturer' as const, departmentId: DEPT_CSC, facultyId: FAC_1 },
+    { userId: 'u-hod', role: 'hod' as const, departmentId: DEPT_CSC, facultyId: FAC_1 },
+    { userId: 'u-dean', role: 'dean' as const, departmentId: null, facultyId: FAC_1 },
+    { userId: 'u-adm', role: 'admin' as const, departmentId: null, facultyId: null },
+  ];
+
+  for (const actor of selfActors) {
+    const res = resolveDirectChatPermission(actor, actor, {
+      actorResolvedAdvisorId: actor.userId,
+      lecturerScopedStudentIds: new Set([actor.userId]),
+    });
+    assert.equal(res.allowed, false, `expected self-messaging blocked for ${actor.role}`);
+    if (!res.allowed) {
+      assert.equal(res.reason, 'You cannot send a message to yourself.');
+    }
+  }
+
+  const student = {
+    userId: 'stu-300',
+    role: 'student' as const,
+    departmentId: DEPT_CSC,
+    facultyId: FAC_1,
+    assignedAdvisorId: 'lec-300',
+  };
+  const currentAdvisor = {
+    userId: 'lec-300',
+    role: 'lecturer' as const,
+    departmentId: DEPT_CSC,
+    facultyId: FAC_1,
+  };
+  const formerOrOtherCohortLecturer = {
+    userId: 'lec-100',
+    role: 'lecturer' as const,
+    departmentId: DEPT_CSC,
+    facultyId: FAC_1,
+  };
+  const peerStudent = {
+    userId: 'stu-300-b',
+    role: 'student' as const,
+    departmentId: DEPT_CSC,
+    facultyId: FAC_1,
+  };
+  const dean = {
+    userId: 'dean-1',
+    role: 'dean' as const,
+    departmentId: null,
+    facultyId: FAC_1,
+  };
+  const admin = {
+    userId: 'admin-1',
+    role: 'admin' as const,
+    departmentId: null,
+    facultyId: null,
+  };
+
+  assert.equal(
+    resolveDirectChatPermission(student, currentAdvisor, {
+      actorResolvedAdvisorId: 'lec-300',
+    }).allowed,
+    true
+  );
+  assert.equal(
+    resolveDirectChatPermission(student, formerOrOtherCohortLecturer, {
+      actorResolvedAdvisorId: 'lec-300',
+    }).allowed,
+    false
+  );
+  assert.equal(
+    resolveDirectChatPermission(student, peerStudent, {
+      actorResolvedAdvisorId: 'lec-300',
+    }).allowed,
+    false
+  );
+  assert.equal(
+    resolveDirectChatPermission(student, dean, {
+      actorResolvedAdvisorId: 'lec-300',
+    }).allowed,
+    false
+  );
+  assert.equal(
+    resolveDirectChatPermission(student, admin, {
+      actorResolvedAdvisorId: 'lec-300',
+    }).allowed,
+    false
+  );
+  // Even if assignedAdvisorId wasn't resolved yet (unassigned cohort), student cannot message anyone
+  assert.equal(
+    resolveDirectChatPermission(
+      { ...student, assignedAdvisorId: null },
+      currentAdvisor,
+      { actorResolvedAdvisorId: null }
+    ).allowed,
+    false
+  );
+});
+
+test('DEMO_STAFF, DEMO_COHORT_PLAN, and DEMO_STUDENTS enforce 1 lecturer per cohort/course and single-holder role cardinality', () => {
+  const staffByKey = new Map(DEMO_STAFF.map((s) => [s.key, s]));
+
+  // 1. Single-holder roles: <= 1 HOD per dept, <= 1 Dean, <= 1 Admin
+  const hodDepts = new Set<string>();
+  let deanCount = 0;
+  let adminCount = 0;
+  for (const s of DEMO_STAFF) {
+    if (s.role === 'hod') {
+      assert.ok(s.deptCode, `HOD ${s.key} must have a department`);
+      assert.equal(hodDepts.has(s.deptCode), false, `Duplicate HOD in ${s.deptCode}`);
+      hodDepts.add(s.deptCode);
+    } else if (s.role === 'dean') {
+      deanCount += 1;
+    } else if (s.role === 'admin') {
+      adminCount += 1;
+    }
+  }
+  assert.ok(deanCount <= 1, `Expected at most 1 Dean in test seed, found ${deanCount}`);
+  assert.ok(adminCount <= 1, `Expected at most 1 Admin in test seed, found ${adminCount}`);
+
+  // 2. Cohort assignments: max 1 lecturer per (deptCode, level) AND max 1 cohort per lecturer
+  const seenCohorts = new Set<string>();
+  const seenLecturers = new Set<string>();
+  const cohortToLecturer = new Map<string, string>();
+
+  for (const entry of DEMO_COHORT_PLAN) {
+    const cohortKey = `${entry.deptCode}:${entry.level}`;
+    assert.equal(
+      seenCohorts.has(cohortKey),
+      false,
+      `Cohort ${cohortKey} has more than one assigned lecturer`
+    );
+    seenCohorts.add(cohortKey);
+
+    assert.equal(
+      seenLecturers.has(entry.lecturerKey),
+      false,
+      `Lecturer ${entry.lecturerKey} is assigned to more than one cohort`
+    );
+    seenLecturers.add(entry.lecturerKey);
+
+    const staff = staffByKey.get(entry.lecturerKey);
+    assert.ok(staff, `Missing staff entry for ${entry.lecturerKey}`);
+    assert.equal(staff.role, 'lecturer', `${entry.lecturerKey} must have role 'lecturer'`);
+    assert.equal(
+      staff.deptCode,
+      entry.deptCode,
+      `Lecturer ${entry.lecturerKey} dept ${staff.deptCode} must match cohort dept ${entry.deptCode}`
+    );
+
+    cohortToLecturer.set(cohortKey, entry.lecturerKey);
+  }
+
+  // 3. Students align with their exact cohort lecturer (or null when cohort is unassigned)
+  for (const stu of DEMO_STUDENTS) {
+    const cappedLevel = Math.min(400, stu.level);
+    const expectedLecturer = cohortToLecturer.get(`${stu.deptCode}:${cappedLevel}`) ?? null;
+    assert.equal(
+      stu.advisorKey,
+      expectedLecturer,
+      `Student ${stu.key} (${stu.deptCode} ${stu.level}L) advisorKey=${stu.advisorKey} does not match cohort plan ${expectedLecturer}`
+    );
+  }
 });

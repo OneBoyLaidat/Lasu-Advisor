@@ -154,10 +154,16 @@ export function ProfileView({
     await fetch('/api/portal/notifications', { method: 'PATCH' });
   }
 
-  const identifierLabel =
-    profile.role === 'student'
-      ? profile.matric_no || 'Matric pending'
-      : profile.staff_id || profile.email || 'Staff ID';
+  const roleDisplayName =
+    profile.role === 'lecturer'
+      ? 'Level Advisor'
+      : profile.role === 'hod'
+        ? 'Head of Department'
+        : profile.role === 'dean'
+          ? 'Faculty Dean'
+          : profile.role === 'admin'
+            ? 'Portal Administrator'
+            : 'Student';
 
   return (
     <main className="page">
@@ -201,13 +207,7 @@ export function ProfileView({
             </div>
             <div className="info-tile">
               <span>Role</span>
-              <strong style={{ textTransform: 'capitalize' }}>
-                {profile.role === 'lecturer' ? 'Level Advisor' : profile.role}
-              </strong>
-            </div>
-            <div className="info-tile">
-              <span>{profile.role === 'student' ? 'Matric No.' : 'Staff ID'}</span>
-              <strong className="mono">{identifierLabel}</strong>
+              <strong>{roleDisplayName}</strong>
             </div>
             <div className="info-tile">
               <span>Department</span>
@@ -227,22 +227,17 @@ export function ProfileView({
                       .join(' · ') || 'Active cohort'}
                   </strong>
                 </div>
-                <div className="info-tile" style={{ gridColumn: 'span 2' }}>
+                <div className="info-tile">
                   <span>Entry Mode</span>
                   <strong>{formatEntryMode(profile.entry_mode)}</strong>
                 </div>
               </>
-            ) : (
-              <div className="info-tile">
-                <span>Staff Email</span>
-                <strong>{profile.email || '—'}</strong>
-              </div>
-            )}
+            ) : null}
           </div>
 
           {profile.role === 'student' ? (
             <div className="advisor-profile-box">
-              <div className="advisor-profile-label">Assigned Level Advisor</div>
+              <div className="advisor-profile-label">Your level advisor is</div>
               {profile.assigned_advisor ? (
                 <Link
                   href={
@@ -259,7 +254,6 @@ export function ProfileView({
                     <span>
                       {[
                         profile.assigned_advisor.role_label,
-                        profile.assigned_advisor.staff_id,
                         profile.assigned_advisor.department,
                       ]
                         .filter(Boolean)

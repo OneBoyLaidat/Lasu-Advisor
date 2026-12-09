@@ -62,7 +62,6 @@ export function StudentProfileModal({
               <h2 className="panel-title" id="student-profile-modal-title">
                 {student.full_name}
               </h2>
-              <span className="badge-chip mono">{student.matric_no}</span>
               <span
                 className={`status-pill ${
                   student.is_at_risk ? 'is-carryover' : 'is-passed'

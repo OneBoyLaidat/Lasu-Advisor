@@ -76,6 +76,12 @@ export async function POST(request: Request) {
         { status: 409 }
       );
     }
+    if (advisorId === ctx.userId) {
+      return NextResponse.json(
+        { error: 'You cannot send a message to yourself.' },
+        { status: 400 }
+      );
+    }
 
     const chatId = await ensureActiveStudentAdvisorChat(ctx, ctx.userId, advisorId);
     if (!chatId) {
@@ -234,6 +240,19 @@ export async function POST(request: Request) {
   }
 
   const recipientId = chat.student_id === ctx.userId ? chat.advisor_id : chat.student_id;
+  if (!recipientId || recipientId === ctx.userId || chat.student_id === chat.advisor_id) {
+    return NextResponse.json(
+      { error: 'You cannot send a message to yourself.' },
+      { status: 400 }
+    );
+  }
+  const scopeCheck = await ensureAuthorizedDirectChat(ctx, recipientId);
+  if (!scopeCheck.ok) {
+    return NextResponse.json(
+      { error: scopeCheck.error },
+      { status: scopeCheck.status }
+    );
+  }
   const { data: inserted, error: insertErr } = await writer
     .from('messages')
     .insert({
